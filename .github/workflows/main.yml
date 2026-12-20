@@ -24,15 +24,29 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK platform
+      - name: Install Android SDK
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
+
           if [ -z "$SDKMANAGER" ]; then
             echo "sdkmanager not found"
             exit 1
           fi
+
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "platforms;android-37"
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0"
+
+      - name: Fix Android 37 platform path
+        run: |
+          if [ -d "$ANDROID_HOME/platforms/android-37.0" ] && \
+             [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
+          fi
+
+          ls -la "$ANDROID_HOME/platforms/"
 
       - name: Create debug keystore
         run: |
