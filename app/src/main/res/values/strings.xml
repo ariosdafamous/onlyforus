@@ -103,4 +103,25 @@
     <string name="profile_sheet_subtitle">Новые записки, идеи и объятия будут подписываться выбранным именем.</string>
     <string name="profile_anniversary_label">Начало нашей истории</string>
     <string name="profile_anniversary_unset">Дата ещё не указана</string>
+
+    <!-- AI Assistant -->
+    <string name="ai_note_draft_button">Написать с ИИ</string>
+    <string name="ai_note_draft_loading">Пишу записку…</string>
+    <string name="ai_note_draft_stop">Остановить</string>
+    <string name="ai_ideas_card_title">Подбор идей с ИИ</string>
+    <string name="ai_ideas_card_subtitle">Три свежие идеи под ваше настроение</string>
+    <string name="ai_ideas_sheet_title">Идеи от помощника</string>
+    <string name="ai_ideas_sheet_subtitle">Расскажите о настроении, погоде или бюджете — подберу 3 идеи специально для вас.</string>
+    <string name="ai_ideas_wish_label">Пожелание (необязательно)</string>
+    <string name="ai_ideas_wish_placeholder">Например, уютный вечер дома без телефона</string>
+    <string name="ai_ideas_generate_button">Подобрать 3 идеи</string>
+    <string name="ai_ideas_regenerating">Подбираю идеи…</string>
+    <string name="ai_ideas_save_one">Сохранить</string>
+    <string name="ai_ideas_saved_one">Добавлено</string>
+    <string name="ai_daily_question_title">Вопрос дня для двоих</string>
+    <string name="ai_daily_question_empty">Тёплый повод поговорить вечером — с учётом вашего настроения сегодня.</string>
+    <string name="ai_daily_question_open">Открыть вопрос</string>
+    <string name="ai_daily_question_next">Другой вопрос</string>
+    <string name="ai_daily_question_loading">Придумываю вопрос…</string>
+    <string name="cd_ai_sparkle">Помощник ИИ</string>
 </resources>

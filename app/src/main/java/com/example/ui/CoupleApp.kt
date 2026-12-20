@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.data.MoodType
 import com.example.data.Partner
@@ -69,6 +70,7 @@ import com.example.ui.components.AddIdeaSheet
 import com.example.ui.components.AddMemorySheet
 import com.example.ui.components.AddNoteSheet
 import com.example.ui.components.AddSpecialDateSheet
+import com.example.ui.components.AiIdeasSheet
 import com.example.ui.components.MoodPickerSheet
 import com.example.ui.components.ProfileSwitcherSheet
 import com.example.ui.components.SimpleDatePickerDialog
@@ -181,8 +183,14 @@ private fun CoupleReadyScaffold(
     var moodEditingPartner by remember { mutableStateOf<Partner?>(null) }
     var showAddNoteSheet by remember { mutableStateOf(false) }
     var showAddIdeaSheet by remember { mutableStateOf(false) }
+    var showAiIdeasSheet by remember { mutableStateOf(false) }
     var showAddDateSheet by remember { mutableStateOf(false) }
     var showAddMemorySheet by remember { mutableStateOf(false) }
+
+    val aiViewModel: CoupleAiViewModel = viewModel()
+    val noteDraftState by aiViewModel.noteDraftState.collectAsStateWithLifecycle()
+    val dailyQuestionState by aiViewModel.dailyQuestionState.collectAsStateWithLifecycle()
+    val aiIdeasState by aiViewModel.ideasState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -301,6 +309,13 @@ private fun CoupleReadyScaffold(
                         when (tab) {
                             AppTab.HOME -> HomeScreen(
                                 uiState = uiState,
+                                dailyQuestionState = dailyQuestionState,
+                                onAskDailyQuestion = {
+                                    aiViewModel.loadDailyQuestion(
+                                        lyovaMood = MoodType.fromStored(uiState.couple.lyovaMood),
+                                        ulyashaMood = MoodType.fromStored(uiState.couple.ulyashaMood),
+                                    )
+                                },
                                 onSwitchProfileClick = { showProfileSheet = true },
                                 onPickStartDateClick = { showStartDatePicker = true },
                                 onMoodClick = { moodEditingPartner = it },
@@ -332,6 +347,7 @@ private fun CoupleReadyScaffold(
                                 onSwitchProfileClick = { showProfileSheet = true },
                                 onSelectCategory = viewModel::setIdeaFilter,
                                 onAddIdeaClick = { showAddIdeaSheet = true },
+                                onOpenAiIdeas = { showAiIdeasSheet = true },
                                 onLoadStarterPack = viewModel::loadStarterIdeas,
                                 onPickRandomIdea = viewModel::pickRandomIdea,
                                 onDismissSpotlight = viewModel::clearSpotlightIdea,
@@ -407,8 +423,21 @@ private fun CoupleReadyScaffold(
     if (showAddNoteSheet) {
         AddNoteSheet(
             author = uiState.activePartner,
+            aiDraftState = noteDraftState,
+            onDraftWithAi = { category, hint, onTextUpdated ->
+                aiViewModel.draftLoveNote(
+                    author = uiState.activePartner,
+                    category = category,
+                    hint = hint,
+                    onTextUpdated = onTextUpdated,
+                )
+            },
+            onStopAiDraft = aiViewModel::resetNoteDraftState,
             onSave = viewModel::addNote,
-            onDismiss = { showAddNoteSheet = false },
+            onDismiss = {
+                aiViewModel.resetNoteDraftState()
+                showAddNoteSheet = false
+            },
         )
     }
 
@@ -417,6 +446,26 @@ private fun CoupleReadyScaffold(
             author = uiState.activePartner,
             onSave = viewModel::addIdea,
             onDismiss = { showAddIdeaSheet = false },
+        )
+    }
+
+    if (showAiIdeasSheet) {
+        AiIdeasSheet(
+            state = aiIdeasState,
+            onGenerate = { wishHint, preferredCategory ->
+                aiViewModel.generateDateIdeas(
+                    wishHint = wishHint,
+                    preferredCategory = preferredCategory,
+                    existingTitles = uiState.ideas.map { it.title },
+                )
+            },
+            onSaveIdea = { generated ->
+                viewModel.addIdea(generated.title, generated.details, generated.category)
+            },
+            onDismiss = {
+                aiViewModel.resetIdeasState()
+                showAiIdeasSheet = false
+            },
         )
     }
 

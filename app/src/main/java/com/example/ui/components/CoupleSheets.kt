@@ -28,21 +28,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import android.content.Intent
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,6 +83,7 @@ import com.example.data.MoodType
 import com.example.data.NoteCategory
 import com.example.data.NotePaperTint
 import com.example.data.Partner
+import com.example.ui.AiTextUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -429,6 +435,9 @@ fun MoodPickerSheet(
 @Composable
 fun AddNoteSheet(
     author: Partner,
+    aiDraftState: AiTextUiState,
+    onDraftWithAi: (category: NoteCategory, hint: String, onTextUpdated: (String) -> Unit) -> Unit,
+    onStopAiDraft: () -> Unit,
     onSave: (String, String, NoteCategory, NotePaperTint) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -500,7 +509,86 @@ fun AddNoteSheet(
                     .fillMaxWidth()
                     .testTag("note_title_input"),
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val isBusy = aiDraftState is AiTextUiState.Loading || aiDraftState is AiTextUiState.Streaming
+                FilledTonalButton(
+                    onClick = {
+                        if (isBusy) {
+                            onStopAiDraft()
+                        } else {
+                            onDraftWithAi(category, title.ifBlank { body }) { generated ->
+                                body = generated
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("ai_write_note_button"),
+                ) {
+                    if (aiDraftState is AiTextUiState.Loading) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.ai_note_draft_loading))
+                    } else if (aiDraftState is AiTextUiState.Streaming) {
+                        Icon(
+                            imageVector = Icons.Rounded.StopCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.ai_note_draft_stop))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = stringResource(R.string.cd_ai_sparkle),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.ai_note_draft_button))
+                    }
+                }
+            }
+
+            if (aiDraftState is AiTextUiState.Error) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_note_error_card"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = aiDraftState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
             OutlinedTextField(
                 value = body,
                 onValueChange = { body = it.take(600) },
