@@ -1,0 +1,437 @@
+package com.example.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.MoodType
+import com.example.data.Partner
+import com.example.ui.auth.CoupleSetupScreen
+import com.example.ui.auth.signOut
+import com.example.ui.components.AddIdeaSheet
+import com.example.ui.components.AddMemorySheet
+import com.example.ui.components.AddNoteSheet
+import com.example.ui.components.AddSpecialDateSheet
+import com.example.ui.components.MoodPickerSheet
+import com.example.ui.components.ProfileSwitcherSheet
+import com.example.ui.components.SimpleDatePickerDialog
+import com.example.ui.screens.DatesMemoriesScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.IdeasScreen
+import com.example.ui.screens.NotesScreen
+
+private data class NavDestination(
+    val tab: AppTab,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String,
+)
+
+private val Destinations = listOf(
+    NavDestination(AppTab.HOME, R.string.nav_home, Icons.Rounded.Favorite, Icons.Outlined.FavoriteBorder, "nav_home"),
+    NavDestination(AppTab.NOTES, R.string.nav_notes, Icons.Rounded.EditNote, Icons.Outlined.EditNote, "nav_notes"),
+    NavDestination(AppTab.IDEAS, R.string.nav_ideas, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ideas"),
+    NavDestination(AppTab.DATES, R.string.nav_dates, Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth, "nav_dates"),
+)
+
+@Composable
+fun CoupleApp(viewModel: CoupleViewModel) {
+    val screenState by viewModel.screenState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    when (val state = screenState) {
+        is CoupleScreenState.Loading -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Загружаем ваше пространство…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        is CoupleScreenState.NeedsSetup -> {
+            CoupleSetupScreen(
+                isBusy = state.isBusy,
+                errorMessage = state.errorMessage,
+                onCreateCouple = viewModel::createCoupleSpace,
+                onJoinCouple = viewModel::joinCoupleSpace,
+                onSignOut = { signOut(credentialManager, scope) },
+            )
+        }
+
+        is CoupleScreenState.Error -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Не удалось загрузить данные",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = state.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(onClick = { signOut(credentialManager, scope) }) {
+                        Text("Выйти и попробовать снова")
+                    }
+                }
+            }
+        }
+
+        is CoupleScreenState.Ready -> {
+            CoupleReadyScaffold(
+                uiState = state.data,
+                viewModel = viewModel,
+                onSignOut = { signOut(credentialManager, scope) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CoupleReadyScaffold(
+    uiState: CoupleUiState,
+    viewModel: CoupleViewModel,
+    onSignOut: () -> Unit,
+) {
+    var currentTab by remember { mutableStateOf(AppTab.HOME) }
+    var showProfileSheet by remember { mutableStateOf(false) }
+    var showStartDatePicker by remember { mutableStateOf(false) }
+    var moodEditingPartner by remember { mutableStateOf<Partner?>(null) }
+    var showAddNoteSheet by remember { mutableStateOf(false) }
+    var showAddIdeaSheet by remember { mutableStateOf(false) }
+    var showAddDateSheet by remember { mutableStateOf(false) }
+    var showAddMemorySheet by remember { mutableStateOf(false) }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(viewModel) {
+        viewModel.toastEvents.collect { message ->
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+
+    BackHandler(enabled = currentTab != AppTab.HOME) {
+        currentTab = AppTab.HOME
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!useRail) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 2.dp,
+                    ) {
+                        Destinations.forEach { dest ->
+                            val selected = currentTab == dest.tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { currentTab = dest.tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes),
+                                    )
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                                modifier = Modifier.testTag(dest.testTag),
+                            )
+                        }
+                    }
+                }
+            },
+            floatingActionButton = {
+                if (currentTab != AppTab.HOME) {
+                    FloatingActionButton(
+                        onClick = {
+                            when (currentTab) {
+                                AppTab.NOTES -> showAddNoteSheet = true
+                                AppTab.IDEAS -> showAddIdeaSheet = true
+                                AppTab.DATES -> {
+                                    if (uiState.datesSubTab == DatesSubTab.EVENTS) {
+                                        showAddDateSheet = true
+                                    } else {
+                                        showAddMemorySheet = true
+                                    }
+                                }
+                                AppTab.HOME -> Unit
+                            }
+                        },
+                        shape = CircleShape,
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.testTag("main_fab"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = stringResource(R.string.cd_add),
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (useRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxHeight(),
+                    ) {
+                        Destinations.forEach { dest ->
+                            val selected = currentTab == dest.tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { currentTab = dest.tab },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes),
+                                    )
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                                modifier = Modifier.testTag(dest.testTag),
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    AnimatedContent(
+                        targetState = currentTab,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "tab_content",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 680.dp),
+                    ) { tab ->
+                        when (tab) {
+                            AppTab.HOME -> HomeScreen(
+                                uiState = uiState,
+                                onSwitchProfileClick = { showProfileSheet = true },
+                                onPickStartDateClick = { showStartDatePicker = true },
+                                onMoodClick = { moodEditingPartner = it },
+                                onSendHugClick = { viewModel.sendHug() },
+                                onOpenNotes = { currentTab = AppTab.NOTES },
+                                onWriteNoteClick = {
+                                    currentTab = AppTab.NOTES
+                                    showAddNoteSheet = true
+                                },
+                                onOpenDates = { currentTab = AppTab.DATES },
+                                onAddDateClick = {
+                                    currentTab = AppTab.DATES
+                                    viewModel.setDatesSubTab(DatesSubTab.EVENTS)
+                                    showAddDateSheet = true
+                                },
+                            )
+
+                            AppTab.NOTES -> NotesScreen(
+                                uiState = uiState,
+                                onSwitchProfileClick = { showProfileSheet = true },
+                                onSelectFilter = viewModel::setNoteFilter,
+                                onAddNoteClick = { showAddNoteSheet = true },
+                                onToggleFavorite = viewModel::toggleNoteFavorite,
+                                onDeleteNote = viewModel::deleteNote,
+                            )
+
+                            AppTab.IDEAS -> IdeasScreen(
+                                uiState = uiState,
+                                onSwitchProfileClick = { showProfileSheet = true },
+                                onSelectCategory = viewModel::setIdeaFilter,
+                                onAddIdeaClick = { showAddIdeaSheet = true },
+                                onLoadStarterPack = viewModel::loadStarterIdeas,
+                                onPickRandomIdea = viewModel::pickRandomIdea,
+                                onDismissSpotlight = viewModel::clearSpotlightIdea,
+                                onToggleDone = viewModel::toggleIdeaDone,
+                                onToggleFavorite = viewModel::toggleIdeaFavorite,
+                                onDeleteIdea = viewModel::deleteIdea,
+                            )
+
+                            AppTab.DATES -> DatesMemoriesScreen(
+                                uiState = uiState,
+                                onSwitchProfileClick = { showProfileSheet = true },
+                                onSelectSubTab = viewModel::setDatesSubTab,
+                                onAddDateClick = { showAddDateSheet = true },
+                                onDeleteDate = viewModel::deleteSpecialDate,
+                                onAddMemoryClick = { showAddMemorySheet = true },
+                                onDeleteMemory = viewModel::deleteMemory,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showProfileSheet) {
+        ProfileSwitcherSheet(
+            coupleId = uiState.coupleId,
+            memberCount = uiState.memberCount,
+            activePartner = uiState.activePartner,
+            startDateEpochDay = uiState.couple.startDateEpochDay,
+            onSelectPartner = {
+                viewModel.setActivePartner(it)
+                showProfileSheet = false
+            },
+            onPickStartDate = { showStartDatePicker = true },
+            onCodeCopied = {
+                viewModel.notifyCodeCopied()
+            },
+            onSignOut = onSignOut,
+            onDismiss = { showProfileSheet = false },
+        )
+    }
+
+    if (showStartDatePicker) {
+        SimpleDatePickerDialog(
+            initialEpochDay = uiState.couple.startDateEpochDay,
+            onDateSelected = {
+                viewModel.setStartDate(it)
+                showStartDatePicker = false
+            },
+            onDismiss = { showStartDatePicker = false },
+        )
+    }
+
+    moodEditingPartner?.let { partner ->
+        val currentMood = when (partner) {
+            Partner.LYOVA -> MoodType.fromStored(uiState.couple.lyovaMood)
+            Partner.ULYASHA -> MoodType.fromStored(uiState.couple.ulyashaMood)
+        }
+        val currentStatus = when (partner) {
+            Partner.LYOVA -> uiState.couple.lyovaStatus
+            Partner.ULYASHA -> uiState.couple.ulyashaStatus
+        }
+        MoodPickerSheet(
+            partner = partner,
+            currentMood = currentMood,
+            currentStatus = currentStatus,
+            onSave = { mood, status -> viewModel.updateMood(partner, mood, status) },
+            onDismiss = { moodEditingPartner = null },
+        )
+    }
+
+    if (showAddNoteSheet) {
+        AddNoteSheet(
+            author = uiState.activePartner,
+            onSave = viewModel::addNote,
+            onDismiss = { showAddNoteSheet = false },
+        )
+    }
+
+    if (showAddIdeaSheet) {
+        AddIdeaSheet(
+            author = uiState.activePartner,
+            onSave = viewModel::addIdea,
+            onDismiss = { showAddIdeaSheet = false },
+        )
+    }
+
+    if (showAddDateSheet) {
+        AddSpecialDateSheet(
+            onSave = viewModel::addSpecialDate,
+            onDismiss = { showAddDateSheet = false },
+        )
+    }
+
+    if (showAddMemorySheet) {
+        AddMemorySheet(
+            author = uiState.activePartner,
+            onSave = viewModel::addMemory,
+            onDismiss = { showAddMemorySheet = false },
+        )
+    }
+}

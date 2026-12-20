@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Лёва и Ульяша</string>
+    <string name="couple_title">Лёва &amp; Ульяша</string>
+    <string name="partner_lyova">Лёва</string>
+    <string name="partner_ulyasha">Ульяша</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Мы</string>
+    <string name="nav_notes">Записки</string>
+    <string name="nav_ideas">Идеи</string>
+    <string name="nav_dates">Даты</string>
+
+    <!-- Content Descriptions -->
+    <string name="cd_hero_couple">Иллюстрация пары на закате</string>
+    <string name="cd_avatar_lyova">Аватар Лёвы</string>
+    <string name="cd_avatar_ulyasha">Аватар Ульяши</string>
+    <string name="cd_cozy_dates_banner">Уютная иллюстрация свидания</string>
+    <string name="cd_toggle_favorite">В избранное</string>
+    <string name="cd_delete">Удалить</string>
+    <string name="cd_edit">Изменить</string>
+    <string name="cd_add">Добавить</string>
+    <string name="cd_close">Закрыть</string>
+    <string name="cd_memory_photo">Фотография воспоминания</string>
+    <string name="cd_pick_photo">Выбрать фото</string>
+    <string name="cd_switch_profile">Переключить профиль</string>
+    <string name="cd_send_hug">Отправить объятие</string>
+    <string name="cd_random_idea">Выбрать случайную идею</string>
+
+    <!-- Home -->
+    <string name="home_subtitle">Наше маленькое пространство</string>
+    <string name="home_set_start_date">Указать дату начала</string>
+    <string name="home_together_label">Мы вместе уже</string>
+    <string name="home_mood_section">Как вы сегодня?</string>
+    <string name="home_mood_empty">Выбрать настроение</string>
+    <string name="home_hugs_title">Обнимашки и тепло</string>
+    <string name="home_hugs_cta">Обнять</string>
+    <string name="home_hugs_toast">Тёплое объятие сохранено</string>
+    <string name="home_latest_note">Последняя записка</string>
+    <string name="home_latest_note_empty">Оставьте друг другу первую тёплую записку — она появится прямо здесь.</string>
+    <string name="home_write_note">Написать записку</string>
+    <string name="home_next_date">Ближайшее событие</string>
+    <string name="home_next_date_empty">Добавьте годовщину, день рождения или поездку, чтобы считать дни вместе.</string>
+    <string name="home_add_date">Добавить дату</string>
+    <string name="home_active_author_prefix">Пишет:</string>
+    <string name="home_local_storage_hint">Все записи бережно хранятся на этом устройстве.</string>
+
+    <!-- Notes -->
+    <string name="notes_title">Наши записки</string>
+    <string name="notes_subtitle">Короткие слова, письма и признания</string>
+    <string name="notes_empty_title">Пока здесь тихо</string>
+    <string name="notes_empty_body">Напишите комплимент, благодарность или просто пару тёплых слов для любимого человека.</string>
+    <string name="notes_new_title">Новая записка</string>
+    <string name="notes_placeholder_title">Заголовок (необязательно)</string>
+    <string name="notes_placeholder_body">Напишите что-нибудь тёплое…</string>
+    <string name="notes_save">Сохранить записку</string>
+    <string name="filter_all">Все</string>
+    <string name="filter_from_lyova">От Лёвы</string>
+    <string name="filter_from_ulyasha">От Ульяши</string>
+    <string name="filter_favorites">Избранное</string>
+
+    <!-- Ideas -->
+    <string name="ideas_title">Идеи и желания</string>
+    <string name="ideas_subtitle">Чем хочется заняться вдвоём</string>
+    <string name="ideas_random_button">Случайная идея</string>
+    <string name="ideas_empty_title">Список пока пуст</string>
+    <string name="ideas_empty_body">Добавьте места, фильмы, домашние вечера или подарки, о которых мечтаете.</string>
+    <string name="ideas_load_pack">Добавить готовые идеи</string>
+    <string name="ideas_new_title">Новая идея</string>
+    <string name="ideas_placeholder_title">Например, пикник на закате</string>
+    <string name="ideas_placeholder_note">Подробности или место (необязательно)</string>
+    <string name="ideas_save">Добавить идею</string>
+
+    <!-- Dates & Memories -->
+    <string name="dates_title">Даты и память</string>
+    <string name="dates_subtitle">Важные события и тёплые моменты</string>
+    <string name="dates_tab_events">Важные даты</string>
+    <string name="dates_tab_memories">Воспоминания</string>
+    <string name="dates_empty_title">Нет сохранённых дат</string>
+    <string name="dates_empty_body">Добавьте годовщину, дни рождения или ближайшую поездку.</string>
+    <string name="dates_new_title">Новая дата</string>
+    <string name="dates_placeholder_title">Название события</string>
+    <string name="dates_repeat_yearly">Повторять каждый год</string>
+    <string name="dates_save">Сохранить дату</string>
+    <string name="memories_empty_title">Альбом ждёт первых моментов</string>
+    <string name="memories_empty_body">Сохраните особенный день с коротким рассказом и фотографией.</string>
+    <string name="memories_new_title">Новое воспоминание</string>
+    <string name="memories_placeholder_title">Название момента</string>
+    <string name="memories_placeholder_body">Что особенно запомнилось?</string>
+    <string name="memories_pick_photo">Прикрепить фото</string>
+    <string name="memories_change_photo">Заменить фото</string>
+    <string name="memories_save">Сохранить</string>
+
+    <!-- Actions -->
+    <string name="action_cancel">Отмена</string>
+    <string name="action_save">Сохранить</string>
+    <string name="action_close">Закрыть</string>
+    <string name="action_delete">Удалить</string>
+    <string name="action_pick_date">Выбрать дату</string>
+    <string name="mood_sheet_title">Настроение: %1$s</string>
+    <string name="mood_status_placeholder">Короткая подпись (необязательно)</string>
+    <string name="profile_sheet_title">Кто сейчас в приложении?</string>
+    <string name="profile_sheet_subtitle">Новые записки, идеи и объятия будут подписываться выбранным именем.</string>
+    <string name="profile_anniversary_label">Начало нашей истории</string>
+    <string name="profile_anniversary_unset">Дата ещё не указана</string>
+</resources>
