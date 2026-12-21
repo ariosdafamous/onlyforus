@@ -16,6 +16,7 @@ import com.example.data.NoteCategory
 import com.example.data.NotePaperTint
 import com.example.data.Partner
 import com.example.data.SpecialDateDoc
+import com.example.data.SyncApiException
 import com.example.data.SyncStatus
 import com.example.data.friendlyNetworkError
 import kotlinx.coroutines.CancellationException
@@ -133,6 +134,7 @@ class CoupleViewModel(
         get() = repository.sessionStore.getSharedFolderPath()
 
     private var initialSyncStartedForCoupleId: String? = null
+    private var authErrorNotified = false
 
     val screenState: StateFlow<CoupleScreenState> = repository.observeUserProfile(currentUserId)
         .flatMapLatest { userProfile ->
@@ -236,10 +238,16 @@ class CoupleViewModel(
 
     private fun triggerBackgroundSync(coupleId: String) {
         viewModelScope.launch {
-            repository.syncNow(coupleId).onFailure { error ->
-                if (error is CancellationException) throw error
-                Log.w(TAG, "Background sync deferred: ${error.message}")
-            }
+            repository.syncNow(coupleId)
+                .onSuccess { authErrorNotified = false }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    Log.w(TAG, "Background sync deferred: ${error.message}")
+                    if (!authErrorNotified && error is SyncApiException && error.httpCode in setOf(401, 403)) {
+                        authErrorNotified = true
+                        _toastEvents.tryEmit(friendlyNetworkError(error))
+                    }
+                }
         }
     }
 

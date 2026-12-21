@@ -50,11 +50,32 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ]; then
-            echo "One or more Android signing secrets are missing"
+          MISSING=""
+          [ -z "$ANDROID_KEYSTORE_BASE64" ] && MISSING="$MISSING ANDROID_KEYSTORE_BASE64"
+          [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$ANDROID_KEY_PASSWORD" ] && MISSING="$MISSING ANDROID_KEY_PASSWORD"
+          [ -z "$ANDROID_KEY_ALIAS" ] && MISSING="$MISSING ANDROID_KEY_ALIAS"
+          if [ -n "$MISSING" ]; then
+            echo "Missing GitHub Actions Repository secrets:$MISSING"
             exit 1
           fi
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \n\r' | base64 --decode > "$GITHUB_WORKSPACE/onlyforus-release.jks"
+
+      - name: Remove legacy Firebase files from workspace
+        run: |
+          rm -f \
+            app/src/main/java/com/example/AppCheckInit.kt \
+            app/src/main/java/com/example/data/CoupleFirestoreRepository.kt \
+            app/src/main/java/com/example/data/FirestoreModels.kt \
+            app/src/main/java/com/example/data/FirestoreErrorHandler.kt \
+            app/google-services.json \
+            app/ai_studio_code.json \
+            app/src/main/res/values/firebase_applet_config.xml \
+            firebase.json \
+            firebase-blueprint.json \
+            firestore.rules \
+            firestore.test.js
+          rm -rf cloud-function
 
       - name: Build signed release APK
         env:

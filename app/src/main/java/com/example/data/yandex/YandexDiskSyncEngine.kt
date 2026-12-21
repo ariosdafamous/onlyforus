@@ -47,6 +47,7 @@ class YandexDiskSyncEngine(
 
     suspend fun syncCoupleSpace(coupleId: String): Result<Unit> = syncMutex.withLock {
         withContext(Dispatchers.IO) {
+            var currentStep = "init"
             try {
                 val root = sessionStore.getSharedFolderPath()
                 val changesDir = "$root/changes"
@@ -54,11 +55,15 @@ class YandexDiskSyncEngine(
                 val coupleFile = "$root/couple.json"
 
                 // 1. Ensure folder structure exists on Yandex Disk
+                currentStep = "ensureFolder($root)"
                 diskClient.ensureFolder(root)
+                currentStep = "ensureFolder($changesDir)"
                 diskClient.ensureFolder(changesDir)
+                currentStep = "ensureFolder($mediaDir)"
                 diskClient.ensureFolder(mediaDir)
 
                 // 2. Push local pending ops & photos first (append-only, safe concurrently)
+                currentStep = "pushPendingOps"
                 val pending = dao.getPendingOps(coupleId)
                 for (op in pending) {
                     try {
@@ -82,15 +87,18 @@ class YandexDiskSyncEngine(
                 }
 
                 // 3. Pull couple.json snapshot if present & merge
+                currentStep = "downloadCoupleSnapshot"
                 diskClient.downloadText(coupleFile)?.let { raw ->
                     applyRemoteCoupleSnapshot(coupleId, raw)
                 }
 
                 // 4. Pull & apply unseen append-only change files
+                currentStep = "listChanges"
                 val remoteChanges = diskClient.listFiles(changesDir)
                     .filter { it.type == "file" && it.name.endsWith(".json") }
                     .sortedBy { it.name }
 
+                currentStep = "pullChanges"
                 for (item in remoteChanges) {
                     val eventKey = item.name.removeSuffix(".json")
                     if (dao.isEventProcessed(eventKey)) continue
@@ -102,6 +110,7 @@ class YandexDiskSyncEngine(
                 }
 
                 // 5. Recompute deterministic hug count from deduplicated hug events + local baseline
+                currentStep = "uploadCoupleSnapshot"
                 dao.getCoupleSpace(coupleId)?.let { localCouple ->
                     val hugEventsCount = dao.countProcessedHugs()
                     if (hugEventsCount > localCouple.hugCount) {
@@ -114,6 +123,7 @@ class YandexDiskSyncEngine(
                 }
 
                 // 6. Download missing memory photos from Yandex Disk media/
+                currentStep = "downloadMedia"
                 val activeMemories = dao.getActiveMemories(coupleId)
                 val memoriesDir = File(appContext.filesDir, "memories").apply { mkdirs() }
                 for (memory in activeMemories) {
@@ -131,7 +141,7 @@ class YandexDiskSyncEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                logAppError(TAG, OperationType.SYNC, coupleId, e)
+                logAppError(TAG, OperationType.SYNC, "$coupleId:$currentStep", e)
                 Result.failure(e)
             }
         }

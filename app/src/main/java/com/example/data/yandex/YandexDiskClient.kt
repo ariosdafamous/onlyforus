@@ -83,16 +83,30 @@ class YandexDiskClient(
     }
 
     suspend fun ensureFolder(remotePath: String) = withContext(Dispatchers.IO) {
+        if (folderExists(remotePath)) return@withContext
         val token = requireToken()
-        val request = Request.Builder()
-            .url(apiUrl("resources", mapOf("path" to remotePath)))
-            .header("Authorization", "OAuth $token")
-            .header("Accept", "application/json")
-            .put("".toRequestBody(null))
-            .build()
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful && response.code != 409) {
-                throw parseError(response.code, response.body?.string().orEmpty())
+        val segments = remotePath
+            .removePrefix("disk:/")
+            .removePrefix("disk:")
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        var current = "disk:"
+        for (segment in segments) {
+            current = "$current/$segment"
+            if (folderExists(current)) continue
+            val request = Request.Builder()
+                .url(apiUrl("resources", mapOf("path" to current)))
+                .header("Authorization", "OAuth $token")
+                .header("Accept", "application/json")
+                .put("".toRequestBody(null))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful && response.code != 409) {
+                    throw parseError(response.code, body)
+                }
             }
         }
     }
