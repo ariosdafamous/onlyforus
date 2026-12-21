@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - yandex-migration
+      - release/**
 
 permissions:
   contents: read
@@ -134,6 +135,11 @@ jobs:
             firestore.rules \
             firestore.test.js
           rm -rf cloud-function
+
+      - name: Run unit tests and Android lint
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest lintDebug --no-configuration-cache
 
       - name: Build signed release APK
         env:
