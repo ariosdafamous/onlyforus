@@ -1,6 +1,7 @@
 package com.example.data
 
 import com.example.data.gigachat.GigaChatKeyStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -62,7 +63,7 @@ class CoupleAiRepository(
     }
 
     suspend fun verifyAuthKey(rawAuthKey: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val cleaned = GigaChatKeyStore.normalizeAuthKey(rawAuthKey)
             if (cleaned.length < 16) {
                 throw SyncApiException(
@@ -76,7 +77,11 @@ class CoupleAiRepository(
                 cachedTokenExpiresAtMs = token.expiresAtMs
                 cachedTokenSourceKey = cleaned
             }
-            Unit
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
