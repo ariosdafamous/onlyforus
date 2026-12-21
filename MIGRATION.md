@@ -1,150 +1,38 @@
-# OnlyForUs: Firebase → Яндекс, паспорт миграции
+# OnlyForUs: Firebase → Яндекс + GigaChat (паспорт миграции)
 
-> Рабочая ветка: `yandex-migration`  
-> Основная ветка: `main` (не изменять)  
-> Последний изученный архив: `onlyforus-yandex-migration.zip`  
-> Commit, указанный в ZIP: `e765dae0d8b222073ae1c50990a4f05349be3960`
+> Статус: миграция кода завершена, Firebase и Google-сервисы полностью удалены.  
+> Application ID: `com.aistudio.lyovaulyasha.qmrtxk`  
+> Namespace: `com.example`
 
-## 1. Цель
+## 1. Итоговая архитектура
 
-Перевести OnlyForUs на инфраструктуру, доступную в РФ без обязательной зависимости от Google Play Services / GApps:
+- **Авторизация:** Яндекс ID (`com.yandex.android:authsdk:3.3.0`), OAuth Client ID `5ffe3e5993de47979fcabc3c59165e39`. Токен шифруется в **Android Keystore (AES-256-GCM)**.
+- **Локальная база (offline-first):** Room (`onlyforus.db`), UUID, `revision`, `updatedAt`/`createdAt`, tombstones `deletedAt`, очередь `pending_sync_ops` и дедупликация `processed_events`.
+- **Общие данные пары:** Яндекс Диск REST API (`https://cloud-api.yandex.net/v1/disk/`), общая папка (по умолчанию `disk:/OnlyForUs`, редактируется на каждом телефоне): `couple.json`, журнал изменений `changes/*.json` и фото воспоминаний `media/*.jpg`.
+- **ИИ:** бесплатный **GigaChat API** (`GIGACHAT_API_PERS`) без банковской карты. Ключ авторизации (Base64) вводится пользователем внутри приложения (**Профиль → Помощник ИИ · GigaChat**) и хранится зашифрованным в **Android Keystore**. В APK и GitHub ключей нет.
+- **Сертификаты TLS:** официальные корневой и промежуточный сертификаты Минцифры (`res/raw/russian_trusted_*.pem`), подключены через `res/xml/network_security_config.xml` **строго** для `sberbank.ru` и `giga.chat` (проверка SSL везде включена).
 
-- авторизация: Яндекс ID (OAuth);
-- общие данные пары: Яндекс Диск, два отдельных Яндекс ID;
-- локальное хранение: Room, архитектура offline-first;
-- ИИ: YandexGPT через серверный посредник в Yandex Cloud;
-- сохранить существующие экраны, UX и функции приложения.
+## 2. Что удалено
 
-## 2. Принятые решения
+- `google-services` plugin, Firebase BOM/Firestore/Auth/AI/App Check, Credential Manager, Google ID.
+- `app/google-services.json`, `app/ai_studio_code.json`, `app/src/main/res/values/firebase_applet_config.xml`.
+- `AppCheckInit.kt`, `CoupleFirestoreRepository.kt`, `FirestoreModels.kt`, `FirestoreErrorHandler.kt`.
+- `firebase.json`, `firebase-blueprint.json`, `firestore.rules`, `firestore.test.js`.
+- `cloud-function/` и переменная `YANDEX_GPT_PROXY_URL` (заменены на бесплатный GigaChat без карты).
 
-- Синхронизация: `separate` — у Лёвы и Ульяши отдельные Яндекс-аккаунты, общие данные пары.
-- ИИ: `yandex` — YandexGPT.
-- Не хранить секреты сервисного аккаунта Yandex Cloud в APK.
-- Не переписывать UI без необходимости.
-- Не удалять Firebase до переноса данных, проверки новой системы и подтверждения пользователя.
-- `main` не трогать; все изменения делать только в `yandex-migration`.
+## 3. Сборка релизного APK (GitHub Actions)
 
-## 3. Снимок исходного проекта
+Workflow `.github/workflows/main.yml` собирает подписанный `app-release.apk` при push в `main` или `yandex-migration` (а также вручную через `workflow_dispatch`) и проверяет SHA-256 сертификата (`1926B993B624E6C8544D08DB13CF2EE201256D0A717756204C2D3931EA1F0187`).
 
-Android-приложение на Kotlin + Jetpack Compose. Основной package: `com.example`.
+Используются только 4 секрета репозитория:
+- `ANDROID_KEYSTORE_BASE64`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_PASSWORD`
+- `ANDROID_KEY_ALIAS`
 
-Основные исходники:
+## 4. Чеклист после установки на оба телефона
 
-- `app/src/main/java/com/example/MainActivity.kt` — запуск приложения, состояние Firebase Auth, создание Firestore repository.
-- `app/src/main/java/com/example/AppCheckInit.kt` — Firebase App Check.
-- `app/src/main/java/com/example/data/CoupleFirestoreRepository.kt` — основной репозиторий профиля, пространства пары, заметок, идей, особых дат и воспоминаний.
-- `app/src/main/java/com/example/data/CoupleAiRepository.kt` — Firebase AI Logic / Gemini.
-- `app/src/main/java/com/example/data/FirestoreModels.kt` — Firestore DTO-модели.
-- `app/src/main/java/com/example/data/FirestoreErrorHandler.kt` — обработка ошибок Firebase.
-- `app/src/main/java/com/example/data/Entities.kt` — enum-модели предметной области; не содержат Firebase-аннотаций.
-- `app/src/main/java/com/example/ui/CoupleViewModel.kt` — ViewModel данных пары, содержит обработку `FirebaseFirestoreException`.
-- `app/src/main/java/com/example/ui/CoupleAiViewModel.kt` — ViewModel ИИ.
-- `app/src/main/java/com/example/ui/auth/AuthHelpers.kt` — Google Credential Manager + Firebase Auth.
-- `app/src/main/java/com/example/ui/auth/AuthScreen.kt` — экран входа, вызывает Google Sign-In.
-- `app/src/main/java/com/example/ui/auth/CoupleSetupScreen.kt` — настройка пары.
-- `app/src/main/java/com/example/ui/**` — существующие Compose UI, которые по возможности сохраняем.
-
-## 4. Обнаруженные зависимости и места миграции
-
-### Firebase Auth / Google Sign-In
-
-Используется в:
-
-- `MainActivity.kt`
-- `AuthHelpers.kt`
-- `AuthScreen.kt`
-- `CoupleFirestoreRepository.kt`
-- `FirestoreErrorHandler.kt`
-
-Нужно заменить Google Sign-In и Firebase UID на Яндекс OAuth и собственный стабильный идентификатор пользователя. Проверить, как авторизация передаётся между экранами и репозиториями.
-
-### Cloud Firestore
-
-Используется в:
-
-- `CoupleFirestoreRepository.kt`
-- `FirestoreModels.kt`
-- `CoupleViewModel.kt`
-- `FirestoreErrorHandler.kt`
-
-Текущая модель данных включает пользователей, пространство пары, заметки, идеи, особые даты и воспоминания. При переносе сохранить поля и поведение операций. Нужна отдельная схема файлов/метаданных для Яндекс Диска, идентификаторы UUID, версии/revision, временные метки, очередь исходящих изменений, tombstone-записи для удалений и стратегия конфликтов.
-
-### Firebase AI Logic / Gemini
-
-Используется в `CoupleAiRepository.kt`. Нужно заменить сетевой слой на вызовы собственного backend endpoint, который обращается к YandexGPT. Сохранить русский язык, системные инструкции, генерацию заметок/вопросов/идей, потоковый UX там, где API это поддерживает, и обработку ошибок/таймаутов.
-
-### Firebase App Check
-
-Используется в `AppCheckInit.kt` и вызывается из `MainActivity.kt`. После отказа от Firebase App Check удалить инициализацию и заменить защиту backend собственной проверкой авторизации/прав доступа. Не удалять до переноса backend-защиты.
-
-### Gradle
-
-В `app/build.gradle.kts` активны Firebase BOM, Firebase AI, Firestore, Auth, Credential Manager, Google ID, App Check и Google Services plugin. Room runtime/KTX/compiler и KSP-вызов Room присутствуют в каталоге версий/комментариях, но фактически закомментированы в зависимостях. Следовательно, Room ещё не подключена.
-
-## 5. Текущие ограничения и риски
-
-- Воспоминания хранят метаданные в Firestore; фотографии сохраняются локально. Сейчас фото между устройствами не синхронизируются. Для общей синхронизации фото потребуется отдельная загрузка файлов на Диск и хранение относительных путей/ID в метаданных.
-- Яндекс Диск — файловое хранилище, а не транзакционная БД. Нельзя просто заменить Firestore на один общий JSON без протокола синхронизации и защиты от конфликтов.
-- Отдельные Яндекс ID требуют механизма безопасного связывания двух аккаунтов с одним пространством пары.
-- ZIP не содержит полной Git-истории. Проверка секретов в прошлых коммитах не выполнена.
-- Перед публикацией/дальнейшим распространением проверить `.env`, `google-services.json`, API keys, debug tokens, keystore и прочие секреты. Не добавлять приватные ключи Yandex Cloud в репозиторий или APK.
-
-## 6. План работ
-
-### Этап 0. Подготовка
-
-- [x] Создана ветка `yandex-migration`.
-- [x] Получен ZIP-снимок ветки для аудита.
-- [ ] Добавить этот `MIGRATION.md` в корень ветки `yandex-migration`.
-- [ ] Создать отдельную резервную копию исходного состояния.
-- [ ] Проверить секреты и конфигурационные файлы до дальнейшего раскрытия репозитория.
-
-### Этап 1. Проектирование
-
-- [ ] Зафиксировать модель аккаунта и связывания пары через Яндекс ID.
-- [ ] Спроектировать Room entities/DAO/database и миграции.
-- [ ] Спроектировать формат синхронизации Яндекс Диска, журнал изменений и разрешение конфликтов.
-- [ ] Спроектировать backend API для YandexGPT и авторизации.
-- [ ] Определить перенос существующих данных из Firestore.
-
-### Этап 2. Локальный слой данных
-
-- [ ] Подключить Room и KSP.
-- [ ] Перевести UI/ViewModel на интерфейсы репозиториев и локальные Flow.
-- [ ] Сохранить текущие функции и тесты.
-
-### Этап 3. Авторизация и синхронизация
-
-- [ ] Реализовать Яндекс OAuth.
-- [ ] Реализовать связывание двух аккаунтов в пространство пары.
-- [ ] Реализовать синхронизацию метаданных и фото через Яндекс Диск.
-- [ ] Проверить офлайн-режим, повторные запросы, конфликты и удаления.
-
-### Этап 4. ИИ
-
-- [ ] Поднять backend endpoint в Yandex Cloud.
-- [ ] Подключить YandexGPT.
-- [ ] Перенести генерацию заметок, ежедневных вопросов и идей.
-- [ ] Проверить потоковую выдачу, JSON-ответы, таймауты и ошибки.
-
-### Этап 5. Удаление Firebase
-
-- [ ] Убедиться, что приложение собирается и работает без GApps на двух устройствах.
-- [ ] Проверить перенос и целостность данных.
-- [ ] Только после подтверждения удалить Firebase SDK, Google Sign-In, App Check, Google Services plugin и связанные конфиги.
-- [ ] Проверить чистую сборку и обновление установленного приложения.
-
-## 7. Правила работы
-
-1. Все изменения — только в `yandex-migration`.
-2. Один небольшой шаг за раз.
-3. Перед изменением файла объяснить, что меняется и какие последствия возможны.
-4. Не удалять старую реализацию, пока новая не проверена.
-5. После каждого завершённого этапа обновлять этот паспорт: что сделано, какие файлы изменены, результат сборки/тестов и следующий шаг.
-6. Если работа продолжается в новом чате, сначала прочитать этот файл и сверить его с текущей веткой GitHub.
-
-## 8. Текущий статус и следующий шаг
-
-Статус: аудит исходного кода по ZIP завершён на предварительном уровне; код приложения не изменялся.
-
-Следующий шаг: добавить `MIGRATION.md` в корень ветки `yandex-migration`, затем проверить конфигурационные файлы/секреты и перейти к детальному проектированию авторизации и синхронизации. До завершения проектирования код миграции не менять.
+1. В `oauth.yandex.ru` для `OnlyForUs` включить права `cloud_api:disk.read`, `cloud_api:disk.write`, `cloud_api:disk.info` (не `app_folder`).
+2. Войти каждому пользователю через свой Яндекс ID.
+3. Лёва создаёт общую папку `OnlyForUs` на Яндекс Диске и приглашает Ульяшу с правом редактирования; Ульяша принимает приглашение и при подключении указывает фактическое имя папки на своём Диске.
+4. Перевыпустить ключ GigaChat в `developers.sber.ru/studio` (если старый был раскрыт) и ввести его на каждом телефоне в **Профиль → Помощник ИИ · GigaChat → Настроить → Проверить**.
