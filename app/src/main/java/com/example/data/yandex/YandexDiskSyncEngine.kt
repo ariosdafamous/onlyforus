@@ -5,12 +5,14 @@ import com.example.data.OperationType
 import com.example.data.friendlyNetworkError
 import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.DateIdeaEntity
+import com.example.data.local.GameEntity
 import com.example.data.local.LoveNoteEntity
 import com.example.data.local.MemoryEntity
 import com.example.data.local.OnlyForUsDao
 import com.example.data.local.PendingSyncOpEntity
 import com.example.data.local.ProcessedEventEntity
 import com.example.data.local.SpecialDateEntity
+import com.example.data.local.WishlistItemEntity
 import com.example.data.logAppError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -185,6 +187,9 @@ class YandexDiskSyncEngine(
         val remoteUlyashaUpdated = json.optLong("ulyashaMoodUpdatedAt", 0L)
         val useRemoteUlyasha = local == null || remoteUlyashaUpdated > local.ulyashaMoodUpdatedAt
 
+        val remoteHelpPingAt = json.optLong("helpPingAt", 0L)
+        val useRemoteHelpPing = local == null || remoteHelpPingAt > local.helpPingAt
+
         val merged = CoupleSpaceEntity(
             id = coupleId,
             ownerUid = local?.ownerUid?.ifBlank { json.optString("ownerUid") }
@@ -209,6 +214,10 @@ class YandexDiskSyncEngine(
                 local?.lastHugBy
             },
             lastHugAt = maxOf(local?.lastHugAt ?: 0L, json.optLong("lastHugAt", 0L)),
+            helpPingAt = if (useRemoteHelpPing) remoteHelpPingAt else local.helpPingAt,
+            helpPingMessage = if (useRemoteHelpPing) json.optString("helpPingMessage") else local.helpPingMessage,
+            helpPingError = if (useRemoteHelpPing) json.optString("helpPingError") else local.helpPingError,
+            helpPingSeenAt = maxOf(local?.helpPingSeenAt ?: 0L, json.optLong("helpPingSeenAt", 0L)),
             revision = maxOf(local?.revision ?: 0L, json.optLong("revision", 0L)),
             createdAt = minPositive(local?.createdAt ?: 0L, json.optLong("createdAt", 0L)),
             updatedAt = maxOf(local?.updatedAt ?: 0L, json.optLong("updatedAt", 0L)),
@@ -230,6 +239,8 @@ class YandexDiskSyncEngine(
             ENTITY_IDEA -> mergeIdeaEvent(coupleId, data)
             ENTITY_DATE -> mergeSpecialDateEvent(coupleId, data)
             ENTITY_MEMORY -> mergeMemoryEvent(coupleId, data)
+            ENTITY_WISHLIST -> mergeWishlistEvent(coupleId, data)
+            ENTITY_GAME -> mergeGameEvent(coupleId, data)
         }
         if (opId.isNotBlank()) {
             dao.markEventProcessed(ProcessedEventEntity(opId, System.currentTimeMillis()))
@@ -376,6 +387,68 @@ class YandexDiskSyncEngine(
         )
     }
 
+    private suspend fun mergeWishlistEvent(coupleId: String, data: JSONObject) {
+        val id = data.optString("id").ifBlank { return }
+        val local = dao.getWishlistItemById(id)
+        val remoteUpdatedAt = data.optLong("updatedAt", 0L)
+        val remoteRevision = data.optLong("revision", 0L)
+        val remoteAuthor = data.optString("authorUid")
+        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
+            return
+        }
+        dao.upsertWishlistItem(
+            WishlistItemEntity(
+                id = id,
+                coupleId = coupleId,
+                authorUid = remoteAuthor,
+                ownerPartner = data.optString("ownerPartner"),
+                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+                title = data.optString("title"),
+                notes = data.optString("notes"),
+                link = data.optString("link"),
+                priceHint = data.optString("priceHint"),
+                priority = data.optString("priority"),
+                purchased = data.optBoolean("purchased", false),
+                revision = remoteRevision,
+                createdAt = data.optLong("createdAt", remoteUpdatedAt),
+                updatedAt = remoteUpdatedAt,
+                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
+            ),
+        )
+    }
+
+    private suspend fun mergeGameEvent(coupleId: String, data: JSONObject) {
+        val id = data.optString("id").ifBlank { return }
+        val local = dao.getGameById(id)
+        val remoteUpdatedAt = data.optLong("updatedAt", 0L)
+        val remoteRevision = data.optLong("revision", 0L)
+        val remoteAuthor = data.optString("authorUid")
+        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
+            return
+        }
+        dao.upsertGame(
+            GameEntity(
+                id = id,
+                coupleId = coupleId,
+                authorUid = remoteAuthor,
+                addedBy = data.optString("addedBy"),
+                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+                title = data.optString("title"),
+                platform = data.optString("platform"),
+                genre = data.optString("genre"),
+                coop = data.optBoolean("coop", true),
+                status = data.optString("status"),
+                rating = data.optInt("rating", 0).coerceIn(0, 5),
+                review = data.optString("review"),
+                completedAt = if (data.isNull("completedAt")) null else data.optLong("completedAt"),
+                revision = remoteRevision,
+                createdAt = data.optLong("createdAt", remoteUpdatedAt),
+                updatedAt = remoteUpdatedAt,
+                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
+            ),
+        )
+    }
+
     private fun remoteWins(
         localUpdatedAt: Long,
         localRevision: Long,
@@ -421,6 +494,8 @@ class YandexDiskSyncEngine(
         const val ENTITY_IDEA = "IDEA"
         const val ENTITY_DATE = "DATE"
         const val ENTITY_MEMORY = "MEMORY"
+        const val ENTITY_WISHLIST = "WISHLIST"
+        const val ENTITY_GAME = "GAME"
 
         fun serializeCoupleSnapshot(entity: CoupleSpaceEntity): String = JSONObject().apply {
             put("id", entity.id)
@@ -438,6 +513,10 @@ class YandexDiskSyncEngine(
             put("hugCount", entity.hugCount)
             if (entity.lastHugBy == null) put("lastHugBy", JSONObject.NULL) else put("lastHugBy", entity.lastHugBy)
             put("lastHugAt", entity.lastHugAt)
+            put("helpPingAt", entity.helpPingAt)
+            put("helpPingMessage", entity.helpPingMessage)
+            put("helpPingError", entity.helpPingError)
+            put("helpPingSeenAt", entity.helpPingSeenAt)
             put("revision", entity.revision)
             put("createdAt", entity.createdAt)
             put("updatedAt", entity.updatedAt)

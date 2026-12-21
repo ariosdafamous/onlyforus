@@ -8,6 +8,9 @@ import com.example.data.CoupleRepository
 import com.example.data.CoupleSpaceDoc
 import com.example.data.DateIdeaDoc
 import com.example.data.DateUtils
+import com.example.data.GameDoc
+import com.example.data.GamePlatform
+import com.example.data.GameStatus
 import com.example.data.IdeaCategory
 import com.example.data.LoveNoteDoc
 import com.example.data.MemoryDoc
@@ -18,6 +21,8 @@ import com.example.data.Partner
 import com.example.data.SpecialDateDoc
 import com.example.data.SyncApiException
 import com.example.data.SyncStatus
+import com.example.data.WishlistItemDoc
+import com.example.data.WishlistPriority
 import com.example.data.friendlyNetworkError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,14 +42,20 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class AppTab {
-    HOME, NOTES, IDEAS, DATES
+    HOME, NOTES, IDEAS, GAMES, DATES
 }
 
 enum class NoteFilter(val label: String) {
     ALL("Все"),
+    SHARED("Общие"),
     LYOVA("От Лёвы"),
     ULYASHA("От Ульяши"),
     FAVORITES("Избранное"),
+}
+
+enum class IdeasSubTab(val label: String) {
+    DATES("Свидания"),
+    WISHLIST("Вишлист"),
 }
 
 enum class DatesSubTab(val label: String) {
@@ -79,16 +90,24 @@ data class CoupleUiState(
     val activePartner: Partner = Partner.LYOVA,
     val notes: List<LoveNoteDoc> = emptyList(),
     val ideas: List<DateIdeaDoc> = emptyList(),
+    val wishlistItems: List<WishlistItemDoc> = emptyList(),
+    val games: List<GameDoc> = emptyList(),
     val specialDates: List<SpecialDateUi> = emptyList(),
     val memories: List<MemoryUi> = emptyList(),
     val noteFilter: NoteFilter = NoteFilter.ALL,
     val ideaFilter: IdeaCategory? = null,
+    val ideasSubTab: IdeasSubTab = IdeasSubTab.DATES,
+    val wishlistOwner: Partner = Partner.LYOVA,
+    val gamesStatusFilter: GameStatus = GameStatus.WANT_TO_PLAY,
+    val gamesCoopOnly: Boolean = false,
     val datesSubTab: DatesSubTab = DatesSubTab.EVENTS,
     val spotlightIdea: DateIdeaDoc? = null,
+    val spotlightGame: GameDoc? = null,
 ) {
     val filteredNotes: List<LoveNoteDoc>
         get() = when (noteFilter) {
             NoteFilter.ALL -> notes
+            NoteFilter.SHARED -> notes.filter { it.category == NoteCategory.SHARED.name }
             NoteFilter.LYOVA -> notes.filter { it.author == Partner.LYOVA.name }
             NoteFilter.ULYASHA -> notes.filter { it.author == Partner.ULYASHA.name }
             NoteFilter.FAVORITES -> notes.filter { it.favorite }
@@ -96,6 +115,26 @@ data class CoupleUiState(
 
     val filteredIdeas: List<DateIdeaDoc>
         get() = if (ideaFilter == null) ideas else ideas.filter { it.category == ideaFilter.name }
+
+    val filteredWishlist: List<WishlistItemDoc>
+        get() = wishlistItems.filter { it.ownerPartner == wishlistOwner.name }
+
+    val lyovaWishlistCount: Int
+        get() = wishlistItems.count { it.ownerPartner == Partner.LYOVA.name && !it.purchased }
+
+    val ulyashaWishlistCount: Int
+        get() = wishlistItems.count { it.ownerPartner == Partner.ULYASHA.name && !it.purchased }
+
+    val wishlistGames: List<GameDoc>
+        get() = games.filter { it.status == GameStatus.WANT_TO_PLAY.name }
+
+    val completedGames: List<GameDoc>
+        get() = games.filter { it.status == GameStatus.COMPLETED.name }
+
+    val filteredGames: List<GameDoc>
+        get() = games.filter { game ->
+            game.status == gamesStatusFilter.name && (!gamesCoopOnly || game.coop)
+        }
 
     val completedIdeasCount: Int
         get() = ideas.count { it.done }
@@ -110,8 +149,13 @@ data class CoupleUiState(
 private data class FilterState(
     val noteFilter: NoteFilter = NoteFilter.ALL,
     val ideaFilter: IdeaCategory? = null,
+    val ideasSubTab: IdeasSubTab = IdeasSubTab.DATES,
+    val wishlistOwner: Partner = Partner.LYOVA,
+    val gamesStatusFilter: GameStatus = GameStatus.WANT_TO_PLAY,
+    val gamesCoopOnly: Boolean = false,
     val datesSubTab: DatesSubTab = DatesSubTab.EVENTS,
     val spotlightIdeaId: String? = null,
+    val spotlightGameId: String? = null,
 )
 
 private data class SetupBusyState(
@@ -145,7 +189,7 @@ class CoupleViewModel(
                 }
             } else {
                 val activePartner = Partner.fromStored(userProfile.role)
-                combine(
+                val coreUiFlow = combine(
                     repository.observeCoupleSpace(coupleId),
                     repository.observeNotes(coupleId),
                     repository.observeIdeas(coupleId),
@@ -183,6 +227,17 @@ class CoupleViewModel(
                         specialDates = sortedDates,
                         memories = memoriesUi,
                     )
+                }
+
+                combine(
+                    coreUiFlow,
+                    repository.observeWishlistItems(coupleId),
+                    repository.observeGames(coupleId),
+                ) { base, wishlistItems, games ->
+                    base.copy(
+                        wishlistItems = wishlistItems,
+                        games = games,
+                    )
                 }.onEach { ui ->
                     if (initialSyncStartedForCoupleId != ui.coupleId) {
                         initialSyncStartedForCoupleId = ui.coupleId
@@ -193,8 +248,13 @@ class CoupleViewModel(
                         base.copy(
                             noteFilter = f.noteFilter,
                             ideaFilter = f.ideaFilter,
+                            ideasSubTab = f.ideasSubTab,
+                            wishlistOwner = f.wishlistOwner,
+                            gamesStatusFilter = f.gamesStatusFilter,
+                            gamesCoopOnly = f.gamesCoopOnly,
                             datesSubTab = f.datesSubTab,
                             spotlightIdea = f.spotlightIdeaId?.let { id -> base.ideas.firstOrNull { it.id == id } },
+                            spotlightGame = f.spotlightGameId?.let { id -> base.games.firstOrNull { it.id == id } },
                         ),
                     )
                 }
@@ -362,12 +422,53 @@ class CoupleViewModel(
         }
     }
 
+    fun sendHelpPing(message: String, includeLastError: Boolean) {
+        val ready = currentReady ?: return
+        val errorText = if (includeLastError) syncStatus.value.lastError.orEmpty() else ""
+        viewModelScope.launch {
+            repository.sendHelpPing(ready.coupleId, message, errorText)
+                .onSuccess {
+                    _toastEvents.tryEmit("Сигнал отправлен Лёве — синхронизирую…")
+                    triggerBackgroundSync(ready.coupleId)
+                }
+                .onFailure { _toastEvents.tryEmit("Не удалось отправить сигнал") }
+        }
+    }
+
+    fun dismissHelpPing() {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.dismissHelpPing(ready.coupleId)
+                .onSuccess {
+                    _toastEvents.tryEmit("Отмечено — Ульяша увидит, что ты рядом")
+                    triggerBackgroundSync(ready.coupleId)
+                }
+                .onFailure { _toastEvents.tryEmit("Не удалось обновить статус") }
+        }
+    }
+
     fun setNoteFilter(filter: NoteFilter) {
         filters.value = filters.value.copy(noteFilter = filter)
     }
 
     fun setIdeaFilter(category: IdeaCategory?) {
         filters.value = filters.value.copy(ideaFilter = category)
+    }
+
+    fun setIdeasSubTab(tab: IdeasSubTab) {
+        filters.value = filters.value.copy(ideasSubTab = tab)
+    }
+
+    fun setWishlistOwner(owner: Partner) {
+        filters.value = filters.value.copy(wishlistOwner = owner)
+    }
+
+    fun setGamesStatusFilter(status: GameStatus) {
+        filters.value = filters.value.copy(gamesStatusFilter = status)
+    }
+
+    fun toggleGamesCoopOnly() {
+        filters.value = filters.value.copy(gamesCoopOnly = !filters.value.gamesCoopOnly)
     }
 
     fun setDatesSubTab(tab: DatesSubTab) {
@@ -464,6 +565,18 @@ class CoupleViewModel(
         }
     }
 
+    fun loadIntimateIdeas() {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.addIntimateIdeasPack(ready.coupleId, ready.memberUids, ready.activePartner)
+                .onSuccess {
+                    _toastEvents.tryEmit("Подборка 18+ для двоих добавлена")
+                    triggerBackgroundSync(ready.coupleId)
+                }
+                .onFailure { _toastEvents.tryEmit("Не удалось добавить подборку") }
+        }
+    }
+
     fun pickRandomIdea() {
         val pending = currentReady?.ideas?.filter { !it.done }.orEmpty()
         if (pending.isEmpty()) {
@@ -525,6 +638,115 @@ class CoupleViewModel(
                 }
                 .onFailure { _toastEvents.tryEmit("Не удалось удалить воспоминание") }
         }
+    }
+
+    // --- Wishlist Actions ---
+
+    fun addWishlistItem(
+        owner: Partner,
+        title: String,
+        notes: String,
+        link: String,
+        priceHint: String,
+        priority: WishlistPriority,
+    ) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.addWishlistItem(ready.coupleId, ready.memberUids, owner, title, notes, link, priceHint, priority)
+                .onSuccess {
+                    _toastEvents.tryEmit("Добавлено в вишлист ${owner.genitiveName}")
+                    triggerBackgroundSync(ready.coupleId)
+                }
+                .onFailure { _toastEvents.tryEmit("Не удалось добавить желание") }
+        }
+    }
+
+    fun toggleWishlistPurchased(item: WishlistItemDoc) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.toggleWishlistPurchased(ready.coupleId, item)
+                .onSuccess { triggerBackgroundSync(ready.coupleId) }
+                .onFailure { _toastEvents.tryEmit("Не удалось обновить желание") }
+        }
+    }
+
+    fun deleteWishlistItem(itemId: String) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.deleteWishlistItem(ready.coupleId, itemId)
+                .onSuccess {
+                    _toastEvents.tryEmit("Удалено из вишлиста")
+                    triggerBackgroundSync(ready.coupleId)
+                }
+                .onFailure { _toastEvents.tryEmit("Не удалось удалить желание") }
+        }
+    }
+
+    // --- Games Actions ---
+
+    fun addGame(
+        title: String,
+        platform: GamePlatform,
+        genre: String,
+        coop: Boolean,
+        status: GameStatus,
+        rating: Int = 0,
+        review: String = "",
+    ) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.addGame(ready.coupleId, ready.memberUids, ready.activePartner, title, platform, genre, coop, status, rating, review)
+                .onSuccess {
+                    val msg = if (status == GameStatus.COMPLETED) "Игра добавлена в пройденные" else "Игра добавлена в список желаний"
+                    _toastEvents.tryEmit(msg)
+                    triggerBackgroundSync(ready.coupleId)
+                }
+                .onFailure { _toastEvents.tryEmit("Не удалось добавить игру") }
+        }
+    }
+
+    fun markGameStatus(gameId: String, status: GameStatus, rating: Int, review: String) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.markGameStatus(ready.coupleId, gameId, status, rating, review)
+                .onSuccess {
+                    val msg = if (status == GameStatus.COMPLETED) "Отмечено как пройденное" else "Перенесено в «Хотим сыграть»"
+                    _toastEvents.tryEmit(msg)
+                    triggerBackgroundSync(ready.coupleId)
+                }
+                .onFailure { _toastEvents.tryEmit("Не удалось обновить игру") }
+        }
+    }
+
+    fun deleteGame(gameId: String) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            if (filters.value.spotlightGameId == gameId) {
+                filters.value = filters.value.copy(spotlightGameId = null)
+            }
+            repository.deleteGame(ready.coupleId, gameId)
+                .onSuccess {
+                    _toastEvents.tryEmit("Игра удалена")
+                    triggerBackgroundSync(ready.coupleId)
+                }
+                .onFailure { _toastEvents.tryEmit("Не удалось удалить игру") }
+        }
+    }
+
+    fun pickRandomGame() {
+        val candidatesPool = currentReady?.wishlistGames.orEmpty()
+            .let { list -> if (currentReady?.gamesCoopOnly == true) list.filter { it.coop } else list }
+        if (candidatesPool.isEmpty()) {
+            _toastEvents.tryEmit("Список «Хотим сыграть» пуст")
+            return
+        }
+        val currentId = filters.value.spotlightGameId
+        val candidates = if (candidatesPool.size > 1) candidatesPool.filter { it.id != currentId } else candidatesPool
+        filters.value = filters.value.copy(spotlightGameId = candidates.random().id)
+    }
+
+    fun clearSpotlightGame() {
+        filters.value = filters.value.copy(spotlightGameId = null)
     }
 
     private companion object {

@@ -22,6 +22,8 @@ import com.example.ui.CoupleApp
 import com.example.ui.CoupleViewModel
 import com.example.ui.auth.AuthScreen
 import com.example.ui.theme.CoupleTheme
+import com.example.ui.theme.ThemePreferences
+import com.example.ui.theme.ThemeStyle
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -29,15 +31,28 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            CoupleTheme {
-                AppContent()
+            val context = LocalContext.current
+            val themePrefs = remember(context) { ThemePreferences(context.applicationContext) }
+            var themeStyle by remember { mutableStateOf(themePrefs.getThemeStyle()) }
+
+            CoupleTheme(themeStyle = themeStyle) {
+                AppContent(
+                    themeStyle = themeStyle,
+                    onThemeStyleChange = { newStyle ->
+                        themeStyle = newStyle
+                        themePrefs.setThemeStyle(newStyle)
+                    },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun AppContent() {
+private fun AppContent(
+    themeStyle: ThemeStyle,
+    onThemeStyleChange: (ThemeStyle) -> Unit,
+) {
     val context = LocalContext.current
     val sessionStore = remember(context) { YandexSessionStore(context.applicationContext) }
     var session by remember { mutableStateOf(sessionStore.getSession()) }
@@ -74,6 +89,8 @@ private fun AppContent() {
             CoupleApp(
                 viewModel = viewModel,
                 sessionStore = sessionStore,
+                themeStyle = themeStyle,
+                onThemeStyleChange = onThemeStyleChange,
                 onSignOut = {
                     sessionStore.clearSession()
                     session = null

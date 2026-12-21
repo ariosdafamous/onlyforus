@@ -60,6 +60,16 @@ jobs:
             exit 1
           fi
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \n\r' | base64 --decode > "$GITHUB_WORKSPACE/onlyforus-release.jks"
+          SIZE=$(wc -c < "$GITHUB_WORKSPACE/onlyforus-release.jks")
+          echo "Decoded keystore size: $SIZE bytes"
+          if ! keytool -list -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "DIAGNOSTIC: keytool could not open keystore with ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS."
+            echo "Keystore password length: ${#ANDROID_KEYSTORE_PASSWORD}, Key password length: ${#ANDROID_KEY_PASSWORD}, Alias length: ${#ANDROID_KEY_ALIAS}"
+            echo "Tip: verify locally with: keytool -list -v -keystore onlyforus-release.jks"
+            echo "Also re-encode on Windows with PowerShell: [Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\\Users\\leva\\onlyforus-release.jks')) | Set-Clipboard"
+            exit 1
+          fi
+          echo "Keystore pre-flight OK (store password & alias matched)."
 
       - name: Remove legacy Firebase files from workspace
         run: |

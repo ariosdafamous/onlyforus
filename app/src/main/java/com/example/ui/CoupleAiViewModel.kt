@@ -4,7 +4,10 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CoupleAiRepository
+import com.example.data.GameDoc
+import com.example.data.GamePlatform
 import com.example.data.GeneratedDateIdea
+import com.example.data.GeneratedGameSuggestion
 import com.example.data.IdeaCategory
 import com.example.data.MoodType
 import com.example.data.NoteCategory
@@ -34,6 +37,13 @@ sealed interface AiIdeasUiState {
     data class Error(val message: String) : AiIdeasUiState
 }
 
+sealed interface AiGamesUiState {
+    data object Idle : AiGamesUiState
+    data object Loading : AiGamesUiState
+    data class Success(val games: List<GeneratedGameSuggestion>) : AiGamesUiState
+    data class Error(val message: String) : AiGamesUiState
+}
+
 data class GigaChatConfigUiState(
     val isConfigured: Boolean = false,
     val isVerifying: Boolean = false,
@@ -57,6 +67,9 @@ class CoupleAiViewModel(
     private val _ideasState = MutableStateFlow<AiIdeasUiState>(AiIdeasUiState.Idle)
     val ideasState: StateFlow<AiIdeasUiState> = _ideasState.asStateFlow()
 
+    private val _gamesState = MutableStateFlow<AiGamesUiState>(AiGamesUiState.Idle)
+    val gamesState: StateFlow<AiGamesUiState> = _gamesState.asStateFlow()
+
     private val _gigaChatConfigState = MutableStateFlow(
         GigaChatConfigUiState(isConfigured = gigaChatKeyStore?.getAuthKey() != null),
     )
@@ -65,6 +78,7 @@ class CoupleAiViewModel(
     private var noteJob: Job? = null
     private var questionJob: Job? = null
     private var ideasJob: Job? = null
+    private var gamesJob: Job? = null
     private var verifyKeyJob: Job? = null
     private var lastQuestion: String? = null
 
@@ -236,5 +250,49 @@ class CoupleAiViewModel(
     fun resetIdeasState() {
         ideasJob?.cancel()
         _ideasState.value = AiIdeasUiState.Idle
+    }
+
+    fun generateGameRecommendations(
+        moodHint: String,
+        preferredPlatform: GamePlatform?,
+        coopOnly: Boolean,
+        completedGames: List<GameDoc>,
+        wishlistGames: List<GameDoc>,
+    ) {
+        gamesJob?.cancel()
+        gamesJob = viewModelScope.launch {
+            _gamesState.value = AiGamesUiState.Loading
+            try {
+                val suggestions = aiRepository.generateGameRecommendations(
+                    moodHint = moodHint,
+                    preferredPlatform = preferredPlatform,
+                    coopOnly = coopOnly,
+                    completedGames = completedGames,
+                    wishlistGames = wishlistGames,
+                )
+                if (suggestions.isNotEmpty()) {
+                    _gamesState.value = AiGamesUiState.Success(suggestions)
+                } else {
+                    _gamesState.value = AiGamesUiState.Error("Не удалось подобрать игры. Попробуйте уточнить запрос.")
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Game recommendations timed out", e)
+                _gamesState.value = AiGamesUiState.Error(
+                    "Подбор игр занял слишком много времени. Попробуйте ещё раз.",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Game recommendations failed", e)
+                _gamesState.value = AiGamesUiState.Error(
+                    e.localizedMessage ?: "Не удалось подобрать игры.",
+                )
+            }
+        }
+    }
+
+    fun resetGameSuggestionsState() {
+        gamesJob?.cancel()
+        _gamesState.value = AiGamesUiState.Idle
     }
 }

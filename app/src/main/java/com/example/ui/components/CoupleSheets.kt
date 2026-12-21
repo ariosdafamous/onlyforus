@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Sync
@@ -94,8 +95,9 @@ import com.example.data.Partner
 import com.example.data.SyncStatus
 import com.example.ui.AiTextUiState
 import com.example.ui.GigaChatConfigUiState
+import com.example.ui.theme.ThemeStyle
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ProfileSwitcherSheet(
     coupleId: String,
@@ -104,6 +106,8 @@ fun ProfileSwitcherSheet(
     startDateEpochDay: Long?,
     syncStatus: SyncStatus,
     gigaChatConfigState: GigaChatConfigUiState,
+    themeStyle: ThemeStyle,
+    onThemeStyleChange: (ThemeStyle) -> Unit,
     onSyncNow: () -> Unit,
     onUpdateFolderPath: (String) -> Unit,
     onSaveGigaChatKey: (String) -> Unit,
@@ -668,6 +672,53 @@ fun ProfileSwitcherSheet(
                                     Text("Проверить")
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Theme Picker (Classic / Monet / dark-only Monet AMOLED)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Оформление",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Monet берёт цвета обоев и следует системной теме. AMOLED включается только в тёмной теме.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ThemeStyle.entries.forEach { style ->
+                            FilterChip(
+                                selected = style == themeStyle,
+                                onClick = { onThemeStyleChange(style) },
+                                label = { Text(style.label) },
+                                modifier = Modifier.testTag("theme_option_${style.name.lowercase()}"),
+                            )
                         }
                     }
                 }

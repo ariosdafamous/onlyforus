@@ -9,6 +9,7 @@
     <string name="nav_home">Мы</string>
     <string name="nav_notes">Записки</string>
     <string name="nav_ideas">Идеи</string>
+    <string name="nav_games">Игры</string>
     <string name="nav_dates">Даты</string>
 
     <!-- Content Descriptions -->
@@ -46,8 +47,8 @@
     <string name="home_local_storage_hint">Все записи бережно хранятся на этом устройстве.</string>
 
     <!-- Notes -->
-    <string name="notes_title">Наши записки</string>
-    <string name="notes_subtitle">Короткие слова, письма и признания</string>
+    <string name="notes_title">Записки и заметки</string>
+    <string name="notes_subtitle">Письма, тёплые слова и общие заметки</string>
     <string name="notes_empty_title">Пока здесь тихо</string>
     <string name="notes_empty_body">Напишите комплимент, благодарность или просто пару тёплых слов для любимого человека.</string>
     <string name="notes_new_title">Новая записка</string>
@@ -124,4 +125,32 @@
     <string name="ai_daily_question_next">Другой вопрос</string>
     <string name="ai_daily_question_loading">Придумываю вопрос…</string>
     <string name="cd_ai_sparkle">Помощник ИИ</string>
+
+    <!-- Wishlist -->
+    <string name="wishlist_empty_title">Вишлист пока пуст</string>
+    <string name="wishlist_empty_body">Добавьте подарки, вещи или мечты, чтобы второй половинке было легче радовать сюрпризами.</string>
+    <string name="wishlist_add_button">Добавить желание</string>
+    <string name="wishlist_new_title">Новое желание</string>
+    <string name="wishlist_open_link">Открыть ссылку</string>
+    <string name="wishlist_purchased_label">Подарено</string>
+
+    <!-- Games -->
+    <string name="games_title">Наши игры</string>
+    <string name="games_subtitle">Во что играем и что хочется пройти</string>
+    <string name="games_random_button">Во что сыграть?</string>
+    <string name="games_ai_card_title">ИИ-подбор игр</string>
+    <string name="games_ai_card_subtitle">Три рекомендации по вашим оценкам и вкусу</string>
+    <string name="games_empty_want_title">Список желаний пуст</string>
+    <string name="games_empty_want_body">Добавьте игры, которые хотите пройти вдвоём, или попросите ИИ посоветовать.</string>
+    <string name="games_empty_done_title">Пока нет пройденных игр</string>
+    <string name="games_empty_done_body">Отмечайте пройденные игры с оценкой и коротким отзывом — так ИИ точнее подберёт новые.</string>
+    <string name="games_add_button">Добавить игру</string>
+    <string name="games_ai_sheet_title">Подбор игр от ИИ</string>
+    <string name="games_ai_sheet_subtitle">Учту ваши оценки пройденных игр и не буду повторять те, что уже в списке.</string>
+    <string name="games_ai_generate">Подобрать 3 игры</string>
+    <string name="games_ai_loading">Подбираю игры…</string>
+    <string name="games_ai_save">В список</string>
+    <string name="games_ai_saved">Добавлено</string>
+    <string name="cd_games_icon">Игры</string>
+    <string name="cd_wishlist_icon">Вишлист</string>
 </resources>

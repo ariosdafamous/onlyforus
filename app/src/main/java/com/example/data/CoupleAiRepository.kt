@@ -23,6 +23,14 @@ data class GeneratedDateIdea(
     val category: IdeaCategory,
 )
 
+data class GeneratedGameSuggestion(
+    val title: String,
+    val genre: String,
+    val platform: GamePlatform,
+    val coop: Boolean,
+    val pitch: String,
+)
+
 /**
  * Direct client for Sber's official GigaChat API (Freemium `GIGACHAT_API_PERS`).
  * Uses the user's on-device Authorization Key from [GigaChatKeyStore] — NO secrets are bundled in the APK.
@@ -129,6 +137,9 @@ class CoupleAiRepository(
             append("Предложи ровно 3 свежие, реалистичные идеи для Лёвы и Ульяши. ")
             if (preferredCategory != null) {
                 append("Предпочтительная категория: ${preferredCategory.label} (${preferredCategory.name}). ")
+                if (preferredCategory == IdeaCategory.INTIMATE) {
+                    append("Сделай идеи 18+ чувственными, игривыми и романтичными для взрослой пары, без вульгарности и грубости. ")
+                }
             }
             if (wishHint.isNotBlank()) {
                 append("Пожелание пары: «${wishHint.trim()}». ")
@@ -138,7 +149,7 @@ class CoupleAiRepository(
             }
             append(
                 "Ответь строго JSON-объектом вида: " +
-                    "{\"ideas\":[{\"title\":\"...\",\"details\":\"...\",\"category\":\"DATE|HOME|TRAVEL|GIFT\"}]} " +
+                    "{\"ideas\":[{\"title\":\"...\",\"details\":\"...\",\"category\":\"DATE|HOME|TRAVEL|GIFT|INTIMATE\"}]} " +
                     "без пояснений и без ```.",
             )
         }
@@ -189,6 +200,101 @@ class CoupleAiRepository(
                         title = title.take(80),
                         details = details.take(200),
                         category = IdeaCategory.fromStored(categoryRaw),
+                    ),
+                )
+            }
+        }
+        results
+    }
+
+    suspend fun generateGameRecommendations(
+        moodHint: String,
+        preferredPlatform: GamePlatform?,
+        coopOnly: Boolean,
+        completedGames: List<GameDoc>,
+        wishlistGames: List<GameDoc>,
+    ): List<GeneratedGameSuggestion> = withContext(Dispatchers.IO) {
+        val loved = completedGames
+            .filter { it.rating >= 4 }
+            .sortedByDescending { it.rating }
+            .take(10)
+            .joinToString("; ") { "${it.title} (${it.rating}/5)" }
+        val allKnown = (completedGames + wishlistGames)
+            .map { it.title }
+            .distinct()
+            .take(30)
+            .joinToString("; ")
+
+        val prompt = buildString {
+            append("Посоветуй ровно 3 отличные реальные видеоигры для пары (Лёва и Ульяша). ")
+            if (coopOnly) {
+                append("Обязательно с кооперативом или комфортной игрой вдвоём. ")
+            }
+            if (preferredPlatform != null) {
+                append("Платформа: ${preferredPlatform.label} (${preferredPlatform.name}). ")
+            }
+            if (moodHint.isNotBlank()) {
+                append("Настроение или пожелание: «${moodHint.trim()}». ")
+            }
+            if (loved.isNotBlank()) {
+                append("Им особенно понравились пройденные игры: $loved. ")
+            }
+            if (allKnown.isNotBlank()) {
+                append("Не предлагай уже известные им игры: $allKnown. ")
+            }
+            append(
+                "Ответь строго JSON-объектом вида: " +
+                    "{\"games\":[{\"title\":\"...\",\"genre\":\"...\",\"platform\":\"PC|PS|SWITCH|XBOX|MOBILE|OTHER\",\"coop\":true,\"pitch\":\"1-2 предложения почему зайдёт\"}]} " +
+                    "без пояснений и без ```.",
+            )
+        }
+
+        val payload = buildChatPayload(
+            prompt = prompt,
+            stream = false,
+            temperature = 0.7,
+            maxTokens = 1100,
+        )
+
+        val rawBody = executeWithTokenRetry { accessToken ->
+            val request = Request.Builder()
+                .url(GIGACHAT_CHAT_URL)
+                .header("Authorization", "Bearer $accessToken")
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("Accept", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw SyncApiException(response.code, extractApiError(text, response.code))
+                }
+                text
+            }
+        }
+
+        val wrapper = JSONObject(rawBody)
+        val modelText = wrapper.optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.optString("content")
+            ?.takeIf { it.isNotBlank() }
+            ?: throw SyncApiException(502, "GigaChat вернул пустой ответ.")
+
+        val jsonPayload = extractJsonObject(modelText)
+        val array = jsonPayload.getJSONArray("games")
+        val results = mutableListOf<GeneratedGameSuggestion>()
+        for (i in 0 until array.length()) {
+            val item = array.getJSONObject(i)
+            val title = item.optString("title").trim()
+            if (title.isNotBlank()) {
+                results.add(
+                    GeneratedGameSuggestion(
+                        title = title.take(100),
+                        genre = item.optString("genre").trim().take(50),
+                        platform = GamePlatform.fromStored(item.optString("platform").trim().uppercase()),
+                        coop = item.optBoolean("coop", coopOnly),
+                        pitch = item.optString("pitch").trim().take(240),
                     ),
                 )
             }

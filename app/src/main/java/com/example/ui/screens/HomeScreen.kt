@@ -26,11 +26,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FormatQuote
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material.icons.rounded.VolunteerActivism
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,8 +90,12 @@ fun HomeScreen(
     onSendHugClick: () -> Unit,
     onOpenNotes: () -> Unit,
     onWriteNoteClick: () -> Unit,
+    onOpenWishlist: () -> Unit,
+    onOpenGames: () -> Unit,
     onOpenDates: () -> Unit,
     onAddDateClick: () -> Unit,
+    onHelpPingClick: () -> Unit,
+    onDismissHelpPing: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -136,6 +143,76 @@ fun HomeScreen(
                     activePartner = uiState.activePartner,
                     onClick = onSwitchProfileClick,
                 )
+            }
+        }
+
+        // Active Help Ping banner for Лёва when Ульяша asks for help
+        val hasUnreadHelpPing = uiState.activePartner == Partner.LYOVA &&
+            uiState.couple.helpPingAt > 0L &&
+            uiState.couple.helpPingAt > uiState.couple.helpPingSeenAt
+        if (hasUnreadHelpPing) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_help_ping_banner"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.SupportAgent,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Ульяша зовёт тебя на помощь",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                        if (uiState.couple.helpPingMessage.isNotBlank()) {
+                            Text(
+                                text = uiState.couple.helpPingMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                        if (uiState.couple.helpPingError.isNotBlank()) {
+                            Text(
+                                text = "Ошибка: ${uiState.couple.helpPingError}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                            )
+                        }
+                        Button(
+                            onClick = onDismissHelpPing,
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("home_dismiss_help_ping_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Я уже спешу помогать")
+                        }
+                    }
+                }
             }
         }
 
@@ -417,6 +494,92 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(stringResource(R.string.home_hugs_cta))
+                    }
+                }
+            }
+        }
+
+        // Quick shortcuts to Wishlists & Games
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                QuickShortcutCard(
+                    icon = Icons.Rounded.CardGiftcard,
+                    title = "Вишлисты",
+                    subtitle = "Лёва: ${uiState.lyovaWishlistCount} · Ульяша: ${uiState.ulyashaWishlistCount}",
+                    accentContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                    accentTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    onClick = onOpenWishlist,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("home_shortcut_wishlist"),
+                )
+                QuickShortcutCard(
+                    icon = Icons.Rounded.SportsEsports,
+                    title = "Наши игры",
+                    subtitle = "Хотим: ${uiState.wishlistGames.size} · Прошли: ${uiState.completedGames.size}",
+                    accentContainer = MaterialTheme.colorScheme.secondaryContainer,
+                    accentTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    onClick = onOpenGames,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("home_shortcut_games"),
+                )
+            }
+        }
+
+        // Warm Help Button strictly for Ульяша
+        if (uiState.activePartner == Partner.ULYASHA) {
+            item {
+                Surface(
+                    onClick = onHelpPingClick,
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_call_lyova_button"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.tertiary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SupportAgent,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Лёва, мне нужна помощь",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                            Text(
+                                text = "Если что-то сломалось — позови меня одним нажатием",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f),
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
                     }
                 }
             }
@@ -850,6 +1013,58 @@ private fun MoodPartnerCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickShortcutCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    accentContainer: Color,
+    accentTint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        modifier = modifier,
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accentContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = accentTint,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

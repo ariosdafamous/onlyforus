@@ -60,7 +60,9 @@ import com.example.R
 import com.example.data.DateIdeaDoc
 import com.example.data.IdeaCategory
 import com.example.data.Partner
+import com.example.data.WishlistItemDoc
 import com.example.ui.CoupleUiState
+import com.example.ui.IdeasSubTab
 import com.example.ui.components.AuthorSwitchChip
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PartnerAvatar
@@ -69,10 +71,16 @@ import com.example.ui.components.PartnerAvatar
 fun IdeasScreen(
     uiState: CoupleUiState,
     onSwitchProfileClick: () -> Unit,
+    onSelectSubTab: (IdeasSubTab) -> Unit,
+    onSelectWishlistOwner: (Partner) -> Unit,
+    onAddWishlistClick: () -> Unit,
+    onToggleWishlistPurchased: (WishlistItemDoc) -> Unit,
+    onDeleteWishlistItem: (String) -> Unit,
     onSelectCategory: (IdeaCategory?) -> Unit,
     onAddIdeaClick: () -> Unit,
     onOpenAiIdeas: () -> Unit,
     onLoadStarterPack: () -> Unit,
+    onLoadIntimatePack: () -> Unit,
     onPickRandomIdea: () -> Unit,
     onDismissSpotlight: () -> Unit,
     onToggleDone: (DateIdeaDoc) -> Unit,
@@ -83,6 +91,7 @@ fun IdeasScreen(
     val filteredIdeas = uiState.filteredIdeas
     val totalCount = uiState.ideas.size
     val doneCount = uiState.completedIdeasCount
+    val filteredWishlist = uiState.filteredWishlist
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -102,7 +111,11 @@ fun IdeasScreen(
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = stringResource(R.string.ideas_subtitle),
+                        text = if (uiState.ideasSubTab == IdeasSubTab.WISHLIST) {
+                            "Вишлисты Лёвы и Ульяши"
+                        } else {
+                            stringResource(R.string.ideas_subtitle)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -112,6 +125,60 @@ fun IdeasScreen(
                     onClick = onSwitchProfileClick,
                 )
             }
+        }
+
+        // Sub-tab switcher: Свидания | Вишлист
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                IdeasSubTab.entries.forEach { tab ->
+                    FilterChip(
+                        selected = uiState.ideasSubTab == tab,
+                        onClick = { onSelectSubTab(tab) },
+                        label = {
+                            val label = if (tab == IdeasSubTab.WISHLIST) {
+                                val totalWishes = uiState.lyovaWishlistCount + uiState.ulyashaWishlistCount
+                                if (totalWishes > 0) "${tab.label} ($totalWishes)" else tab.label
+                            } else {
+                                tab.label
+                            }
+                            Text(label)
+                        },
+                        modifier = Modifier.testTag("ideas_subtab_${tab.name.lowercase()}"),
+                    )
+                }
+            }
+        }
+
+        if (uiState.ideasSubTab == IdeasSubTab.WISHLIST) {
+            item {
+                WishlistOwnerSwitcher(
+                    selectedOwner = uiState.wishlistOwner,
+                    lyovaCount = uiState.lyovaWishlistCount,
+                    ulyashaCount = uiState.ulyashaWishlistCount,
+                    onSelectOwner = onSelectWishlistOwner,
+                )
+            }
+            if (filteredWishlist.isEmpty()) {
+                item {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    WishlistEmptyState(
+                        owner = uiState.wishlistOwner,
+                        onAddClick = onAddWishlistClick,
+                    )
+                }
+            } else {
+                items(items = filteredWishlist, key = { it.id }) { item ->
+                    WishlistItemCard(
+                        item = item,
+                        onTogglePurchased = { onToggleWishlistPurchased(item) },
+                        onDeleteConfirmed = { onDeleteWishlistItem(item.id) },
+                    )
+                }
+            }
+            return@LazyColumn
         }
 
         // Cozy Banner with progress and random picker
@@ -342,17 +409,32 @@ fun IdeasScreen(
         if (filteredIdeas.isEmpty()) {
             item {
                 Spacer(modifier = Modifier.height(8.dp))
+                val isIntimateTab = uiState.ideaFilter == IdeaCategory.INTIMATE
                 EmptyStateCard(
                     icon = Icons.Rounded.AutoAwesome,
-                    title = stringResource(R.string.ideas_empty_title),
-                    body = stringResource(R.string.ideas_empty_body),
-                    primaryActionLabel = stringResource(R.string.ideas_new_title),
-                    onPrimaryAction = onAddIdeaClick,
-                    primaryActionTag = "ideas_empty_add_button",
-                    secondaryActionLabel = if (totalCount == 0) {
+                    title = if (isIntimateTab) "Идеи 18+ для двоих" else stringResource(R.string.ideas_empty_title),
+                    body = if (isIntimateTab) {
+                        "Чувственные и романтичные идеи только для вас двоих — добавьте готовую подборку или свои."
+                    } else {
+                        stringResource(R.string.ideas_empty_body)
+                    },
+                    primaryActionLabel = if (isIntimateTab) {
+                        "Добавить подборку 18+"
+                    } else {
+                        stringResource(R.string.ideas_new_title)
+                    },
+                    onPrimaryAction = if (isIntimateTab) onLoadIntimatePack else onAddIdeaClick,
+                    primaryActionTag = if (isIntimateTab) "ideas_load_intimate_button" else "ideas_empty_add_button",
+                    secondaryActionLabel = if (isIntimateTab) {
+                        stringResource(R.string.ideas_new_title)
+                    } else if (totalCount == 0) {
                         stringResource(R.string.ideas_load_pack)
                     } else null,
-                    onSecondaryAction = if (totalCount == 0) onLoadStarterPack else null,
+                    onSecondaryAction = if (isIntimateTab) {
+                        onAddIdeaClick
+                    } else if (totalCount == 0) {
+                        onLoadStarterPack
+                    } else null,
                 )
             }
         } else {

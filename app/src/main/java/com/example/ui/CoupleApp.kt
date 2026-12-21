@@ -1,6 +1,10 @@
 package com.example.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,11 +29,13 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
@@ -64,24 +70,34 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.CoupleAiRepository
+import com.example.data.CoupleNotificationHelper
+import com.example.data.GameDoc
+import com.example.data.GameStatus
 import com.example.data.MoodType
 import com.example.data.Partner
 import com.example.data.SyncStatus
 import com.example.data.gigachat.GigaChatKeyStore
 import com.example.data.yandex.YandexSessionStore
 import com.example.ui.auth.CoupleSetupScreen
+import com.example.ui.components.AddGameSheet
 import com.example.ui.components.AddIdeaSheet
 import com.example.ui.components.AddMemorySheet
 import com.example.ui.components.AddNoteSheet
 import com.example.ui.components.AddSpecialDateSheet
+import com.example.ui.components.AddWishlistItemSheet
+import com.example.ui.components.AiGamesSheet
 import com.example.ui.components.AiIdeasSheet
+import com.example.ui.components.CompleteGameDialog
+import com.example.ui.components.HelpPingSheet
 import com.example.ui.components.MoodPickerSheet
 import com.example.ui.components.ProfileSwitcherSheet
 import com.example.ui.components.SimpleDatePickerDialog
 import com.example.ui.screens.DatesMemoriesScreen
+import com.example.ui.screens.GamesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.IdeasScreen
 import com.example.ui.screens.NotesScreen
+import com.example.ui.theme.ThemeStyle
 
 private data class NavDestination(
     val tab: AppTab,
@@ -95,6 +111,7 @@ private val Destinations = listOf(
     NavDestination(AppTab.HOME, R.string.nav_home, Icons.Rounded.Favorite, Icons.Outlined.FavoriteBorder, "nav_home"),
     NavDestination(AppTab.NOTES, R.string.nav_notes, Icons.Rounded.EditNote, Icons.Outlined.EditNote, "nav_notes"),
     NavDestination(AppTab.IDEAS, R.string.nav_ideas, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ideas"),
+    NavDestination(AppTab.GAMES, R.string.nav_games, Icons.Rounded.SportsEsports, Icons.Outlined.SportsEsports, "nav_games"),
     NavDestination(AppTab.DATES, R.string.nav_dates, Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth, "nav_dates"),
 )
 
@@ -102,6 +119,8 @@ private val Destinations = listOf(
 fun CoupleApp(
     viewModel: CoupleViewModel,
     sessionStore: YandexSessionStore,
+    themeStyle: ThemeStyle,
+    onThemeStyleChange: (ThemeStyle) -> Unit,
     onSignOut: () -> Unit,
 ) {
     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
@@ -174,6 +193,8 @@ fun CoupleApp(
                 syncStatus = syncStatus,
                 viewModel = viewModel,
                 sessionStore = sessionStore,
+                themeStyle = themeStyle,
+                onThemeStyleChange = onThemeStyleChange,
                 onSignOut = onSignOut,
             )
         }
@@ -186,6 +207,8 @@ private fun CoupleReadyScaffold(
     syncStatus: SyncStatus,
     viewModel: CoupleViewModel,
     sessionStore: YandexSessionStore,
+    themeStyle: ThemeStyle,
+    onThemeStyleChange: (ThemeStyle) -> Unit,
     onSignOut: () -> Unit,
 ) {
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
@@ -194,11 +217,45 @@ private fun CoupleReadyScaffold(
     var moodEditingPartner by remember { mutableStateOf<Partner?>(null) }
     var showAddNoteSheet by remember { mutableStateOf(false) }
     var showAddIdeaSheet by remember { mutableStateOf(false) }
+    var showAddWishlistSheet by remember { mutableStateOf(false) }
     var showAiIdeasSheet by remember { mutableStateOf(false) }
+    var showAddGameSheet by remember { mutableStateOf(false) }
+    var showAiGamesSheet by remember { mutableStateOf(false) }
+    var gameToCompleteOrEdit by remember { mutableStateOf<GameDoc?>(null) }
     var showAddDateSheet by remember { mutableStateOf(false) }
     var showAddMemorySheet by remember { mutableStateOf(false) }
+    var showHelpPingSheet by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { },
+    )
+    var askedNotifOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.activePartner) {
+        if (uiState.activePartner == Partner.LYOVA &&
+            !askedNotifOnce &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !CoupleNotificationHelper.hasNotificationPermission(context)
+        ) {
+            askedNotifOnce = true
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(uiState.activePartner, uiState.couple.helpPingAt, uiState.couple.helpPingSeenAt) {
+        if (uiState.activePartner == Partner.LYOVA &&
+            uiState.couple.helpPingAt > 0L &&
+            uiState.couple.helpPingAt > uiState.couple.helpPingSeenAt
+        ) {
+            CoupleNotificationHelper.maybeShowHelpPingNotification(
+                context = context,
+                pingAt = uiState.couple.helpPingAt,
+                message = uiState.couple.helpPingMessage,
+                errorDetails = uiState.couple.helpPingError,
+            )
+        }
+    }
+
     val gigaChatKeyStore = remember(context) { GigaChatKeyStore(context.applicationContext) }
     val aiViewModel: CoupleAiViewModel = viewModel(
         factory = viewModelFactory {
@@ -215,6 +272,7 @@ private fun CoupleReadyScaffold(
     val noteDraftState by aiViewModel.noteDraftState.collectAsStateWithLifecycle()
     val dailyQuestionState by aiViewModel.dailyQuestionState.collectAsStateWithLifecycle()
     val aiIdeasState by aiViewModel.ideasState.collectAsStateWithLifecycle()
+    val aiGamesState by aiViewModel.gamesState.collectAsStateWithLifecycle()
     val gigaChatConfigState by aiViewModel.gigaChatConfigState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -267,7 +325,14 @@ private fun CoupleReadyScaffold(
                         onClick = {
                             when (currentTab) {
                                 AppTab.NOTES -> showAddNoteSheet = true
-                                AppTab.IDEAS -> showAddIdeaSheet = true
+                                AppTab.IDEAS -> {
+                                    if (uiState.ideasSubTab == IdeasSubTab.WISHLIST) {
+                                        showAddWishlistSheet = true
+                                    } else {
+                                        showAddIdeaSheet = true
+                                    }
+                                }
+                                AppTab.GAMES -> showAddGameSheet = true
                                 AppTab.DATES -> {
                                     if (uiState.datesSubTab == DatesSubTab.EVENTS) {
                                         showAddDateSheet = true
@@ -350,12 +415,19 @@ private fun CoupleReadyScaffold(
                                     currentTab = AppTab.NOTES
                                     showAddNoteSheet = true
                                 },
+                                onOpenWishlist = {
+                                    viewModel.setIdeasSubTab(IdeasSubTab.WISHLIST)
+                                    currentTab = AppTab.IDEAS
+                                },
+                                onOpenGames = { currentTab = AppTab.GAMES },
                                 onOpenDates = { currentTab = AppTab.DATES },
                                 onAddDateClick = {
                                     currentTab = AppTab.DATES
                                     viewModel.setDatesSubTab(DatesSubTab.EVENTS)
                                     showAddDateSheet = true
                                 },
+                                onHelpPingClick = { showHelpPingSheet = true },
+                                onDismissHelpPing = viewModel::dismissHelpPing,
                             )
 
                             AppTab.NOTES -> NotesScreen(
@@ -370,15 +442,37 @@ private fun CoupleReadyScaffold(
                             AppTab.IDEAS -> IdeasScreen(
                                 uiState = uiState,
                                 onSwitchProfileClick = { showProfileSheet = true },
+                                onSelectSubTab = viewModel::setIdeasSubTab,
+                                onSelectWishlistOwner = viewModel::setWishlistOwner,
+                                onAddWishlistClick = { showAddWishlistSheet = true },
+                                onToggleWishlistPurchased = viewModel::toggleWishlistPurchased,
+                                onDeleteWishlistItem = viewModel::deleteWishlistItem,
                                 onSelectCategory = viewModel::setIdeaFilter,
                                 onAddIdeaClick = { showAddIdeaSheet = true },
                                 onOpenAiIdeas = { showAiIdeasSheet = true },
                                 onLoadStarterPack = viewModel::loadStarterIdeas,
+                                onLoadIntimatePack = viewModel::loadIntimateIdeas,
                                 onPickRandomIdea = viewModel::pickRandomIdea,
                                 onDismissSpotlight = viewModel::clearSpotlightIdea,
                                 onToggleDone = viewModel::toggleIdeaDone,
                                 onToggleFavorite = viewModel::toggleIdeaFavorite,
                                 onDeleteIdea = viewModel::deleteIdea,
+                            )
+
+                            AppTab.GAMES -> GamesScreen(
+                                uiState = uiState,
+                                onSwitchProfileClick = { showProfileSheet = true },
+                                onSelectStatus = viewModel::setGamesStatusFilter,
+                                onToggleCoopOnly = viewModel::toggleGamesCoopOnly,
+                                onAddGameClick = { showAddGameSheet = true },
+                                onOpenAiGames = { showAiGamesSheet = true },
+                                onPickRandomGame = viewModel::pickRandomGame,
+                                onDismissSpotlight = viewModel::clearSpotlightGame,
+                                onCompleteOrEditGame = { gameToCompleteOrEdit = it },
+                                onMoveBackToWishlist = { game ->
+                                    viewModel.markGameStatus(game.id, GameStatus.WANT_TO_PLAY, 0, game.review)
+                                },
+                                onDeleteGame = viewModel::deleteGame,
                             )
 
                             AppTab.DATES -> DatesMemoriesScreen(
@@ -405,6 +499,8 @@ private fun CoupleReadyScaffold(
             startDateEpochDay = uiState.couple.startDateEpochDay,
             syncStatus = syncStatus,
             gigaChatConfigState = gigaChatConfigState,
+            themeStyle = themeStyle,
+            onThemeStyleChange = onThemeStyleChange,
             onSyncNow = viewModel::syncNow,
             onUpdateFolderPath = viewModel::updateSharedFolderPath,
             onSaveGigaChatKey = aiViewModel::saveGigaChatKey,
@@ -515,6 +611,68 @@ private fun CoupleReadyScaffold(
             author = uiState.activePartner,
             onSave = viewModel::addMemory,
             onDismiss = { showAddMemorySheet = false },
+        )
+    }
+
+    if (showAddWishlistSheet) {
+        AddWishlistItemSheet(
+            defaultOwner = uiState.wishlistOwner,
+            onSave = viewModel::addWishlistItem,
+            onDismiss = { showAddWishlistSheet = false },
+        )
+    }
+
+    if (showAddGameSheet) {
+        AddGameSheet(
+            defaultStatus = uiState.gamesStatusFilter,
+            onSave = viewModel::addGame,
+            onDismiss = { showAddGameSheet = false },
+        )
+    }
+
+    gameToCompleteOrEdit?.let { game ->
+        CompleteGameDialog(
+            game = game,
+            onConfirm = { rating, review ->
+                viewModel.markGameStatus(game.id, GameStatus.COMPLETED, rating, review)
+            },
+            onDismiss = { gameToCompleteOrEdit = null },
+        )
+    }
+
+    if (showAiGamesSheet) {
+        AiGamesSheet(
+            state = aiGamesState,
+            onGenerate = { moodHint, preferredPlatform, coopOnly ->
+                aiViewModel.generateGameRecommendations(
+                    moodHint = moodHint,
+                    preferredPlatform = preferredPlatform,
+                    coopOnly = coopOnly,
+                    completedGames = uiState.completedGames,
+                    wishlistGames = uiState.wishlistGames,
+                )
+            },
+            onSaveGame = { suggestion ->
+                viewModel.addGame(
+                    title = suggestion.title,
+                    platform = suggestion.platform,
+                    genre = suggestion.genre,
+                    coop = suggestion.coop,
+                    status = GameStatus.WANT_TO_PLAY,
+                )
+            },
+            onDismiss = {
+                aiViewModel.resetGameSuggestionsState()
+                showAiGamesSheet = false
+            },
+        )
+    }
+
+    if (showHelpPingSheet) {
+        HelpPingSheet(
+            lastErrorText = syncStatus.lastError,
+            onSendPing = viewModel::sendHelpPing,
+            onDismiss = { showHelpPingSheet = false },
         )
     }
 }

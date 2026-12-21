@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.DateIdeaEntity
+import com.example.data.local.GameEntity
 import com.example.data.local.LoveNoteEntity
 import com.example.data.local.MemoryEntity
 import com.example.data.local.OnlyForUsDao
@@ -11,6 +12,7 @@ import com.example.data.local.PendingSyncOpEntity
 import com.example.data.local.ProcessedEventEntity
 import com.example.data.local.SpecialDateEntity
 import com.example.data.local.UserProfileEntity
+import com.example.data.local.WishlistItemEntity
 import com.example.data.yandex.YandexDiskClient
 import com.example.data.yandex.YandexDiskSyncEngine
 import com.example.data.yandex.YandexSessionStore
@@ -75,6 +77,12 @@ class CoupleRepository(
 
     fun observeMemories(coupleId: String): Flow<List<MemoryEntity>> =
         dao.observeMemories(coupleId)
+
+    fun observeWishlistItems(coupleId: String): Flow<List<WishlistItemDoc>> =
+        dao.observeWishlistItems(coupleId).map { list -> list.map { it.toDoc() } }
+
+    fun observeGames(coupleId: String): Flow<List<GameDoc>> =
+        dao.observeGames(coupleId).map { list -> list.map { it.toDoc() } }
 
     fun observePendingOpsCount(coupleId: String): Flow<Int> =
         dao.observePendingOpsCount(coupleId)
@@ -351,6 +359,46 @@ class CoupleRepository(
         Result.failure(e)
     }
 
+    suspend fun sendHelpPing(
+        coupleId: String,
+        message: String,
+        errorDetails: String,
+    ): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        val current = dao.getCoupleSpace(coupleId) ?: return Result.failure(IllegalStateException("Пара не найдена"))
+        val updated = current.copy(
+            helpPingAt = now,
+            helpPingMessage = message.trim().take(180),
+            helpPingError = errorDetails.trim().take(240),
+            revision = current.revision + 1L,
+            updatedAt = now,
+        )
+        dao.upsertCoupleSpace(updated)
+        enqueueCoupleEvent(coupleId, updated)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun dismissHelpPing(coupleId: String): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        val current = dao.getCoupleSpace(coupleId) ?: return Result.failure(IllegalStateException("Пара не найдена"))
+        val updated = current.copy(
+            helpPingSeenAt = maxOf(current.helpPingAt, now),
+            revision = current.revision + 1L,
+            updatedAt = now,
+        )
+        dao.upsertCoupleSpace(updated)
+        enqueueCoupleEvent(coupleId, updated)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
     // --- Notes ---
 
     suspend fun addNote(
@@ -492,6 +540,51 @@ class CoupleRepository(
                 title = title,
                 details = details,
                 category = category.name,
+                done = false,
+                favorite = false,
+                revision = 1L,
+                createdAt = ts,
+                updatedAt = ts,
+                deletedAt = null,
+            )
+            dao.upsertIdea(entity)
+            enqueueIdeaEvent(coupleId, "CREATE", entity)
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun addIntimateIdeasPack(
+        coupleId: String,
+        memberUids: List<String>,
+        author: Partner,
+    ): Result<Unit> = try {
+        val pack = listOf(
+            "Вечер массажа при свечах" to "Тёплое масло, медленный плейлист и неспешный вечер вдвоём",
+            "Правда или желание для двоих" to "Смелые вопросы и романтические желания по очереди",
+            "Тёплая ванна или душ вдвоём" to "Пена, приглушённый свет, любимая музыка и телефоны за дверью",
+            "Игра с повязкой на глазах" to "Доверие, нежные прикосновения, ароматы и маленькие сюрпризы",
+            "Медленный танец в полумраке" to "Одна любимая песня на повторе и объятья без лишних слов",
+            "Ночь в отеле без повода" to "Сменить обстановку, провести вечер красиво и заказать завтрак в номер",
+            "Конверт с тайными желаниями" to "Написать по 3 смелых желания на карточках и вытянуть по одному",
+            "Партия на романтическое желание" to "Карты или любимая игра — проигравший исполняет желание победителя",
+        )
+        val baseTime = System.currentTimeMillis()
+        val members = (memberUids + currentUserId).distinct().joinToString(",")
+        pack.forEachIndexed { index, (title, details) ->
+            val ts = baseTime + index
+            val entity = DateIdeaEntity(
+                id = UUID.randomUUID().toString(),
+                coupleId = coupleId,
+                authorUid = currentUserId,
+                author = author.name,
+                memberUidsCsv = members,
+                title = title,
+                details = details,
+                category = IdeaCategory.INTIMATE.name,
                 done = false,
                 favorite = false,
                 revision = 1L,
@@ -678,6 +771,192 @@ class CoupleRepository(
         }.getOrNull()
     }
 
+    // --- Wishlist ---
+
+    suspend fun addWishlistItem(
+        coupleId: String,
+        memberUids: List<String>,
+        owner: Partner,
+        title: String,
+        notes: String,
+        link: String,
+        priceHint: String,
+        priority: WishlistPriority,
+    ): Result<Unit> = try {
+        val cleanTitle = title.trim().take(100)
+        require(cleanTitle.isNotEmpty()) { "Название желания не может быть пустым" }
+        val cleanLink = sanitizeHttpUrl(link)
+        val now = System.currentTimeMillis()
+        val members = (memberUids + currentUserId).distinct()
+        val entity = WishlistItemEntity(
+            id = UUID.randomUUID().toString(),
+            coupleId = coupleId,
+            authorUid = currentUserId,
+            ownerPartner = owner.name,
+            memberUidsCsv = members.joinToString(","),
+            title = cleanTitle,
+            notes = notes.trim().take(240),
+            link = cleanLink,
+            priceHint = priceHint.trim().take(40),
+            priority = priority.name,
+            purchased = false,
+            revision = 1L,
+            createdAt = now,
+            updatedAt = now,
+            deletedAt = null,
+        )
+        dao.upsertWishlistItem(entity)
+        enqueueWishlistEvent(coupleId, "CREATE", entity)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun toggleWishlistPurchased(coupleId: String, item: WishlistItemDoc): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        val local = dao.getWishlistItemById(item.id)
+            ?: return Result.failure(IllegalStateException("Позиция вишлиста не найдена"))
+        val updated = local.copy(
+            purchased = !local.purchased,
+            revision = local.revision + 1L,
+            updatedAt = now,
+        )
+        dao.upsertWishlistItem(updated)
+        enqueueWishlistEvent(coupleId, "UPDATE", updated)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun deleteWishlistItem(coupleId: String, itemId: String): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        val local = dao.getWishlistItemById(itemId) ?: return Result.success(Unit)
+        val tombstone = local.copy(
+            deletedAt = now,
+            revision = local.revision + 1L,
+            updatedAt = now,
+        )
+        dao.upsertWishlistItem(tombstone)
+        enqueueWishlistEvent(coupleId, "DELETE", tombstone)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    // --- Games ---
+
+    suspend fun addGame(
+        coupleId: String,
+        memberUids: List<String>,
+        addedBy: Partner,
+        title: String,
+        platform: GamePlatform,
+        genre: String,
+        coop: Boolean,
+        status: GameStatus,
+        rating: Int = 0,
+        review: String = "",
+    ): Result<Unit> = try {
+        val cleanTitle = title.trim().take(100)
+        require(cleanTitle.isNotEmpty()) { "Название игры не может быть пустым" }
+        val now = System.currentTimeMillis()
+        val members = (memberUids + currentUserId).distinct()
+        val safeRating = if (status == GameStatus.COMPLETED) rating.coerceIn(0, 5) else 0
+        val entity = GameEntity(
+            id = UUID.randomUUID().toString(),
+            coupleId = coupleId,
+            authorUid = currentUserId,
+            addedBy = addedBy.name,
+            memberUidsCsv = members.joinToString(","),
+            title = cleanTitle,
+            platform = platform.name,
+            genre = genre.trim().take(50),
+            coop = coop,
+            status = status.name,
+            rating = safeRating,
+            review = review.trim().take(400),
+            completedAt = if (status == GameStatus.COMPLETED) now else null,
+            revision = 1L,
+            createdAt = now,
+            updatedAt = now,
+            deletedAt = null,
+        )
+        dao.upsertGame(entity)
+        enqueueGameEvent(coupleId, "CREATE", entity)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun markGameStatus(
+        coupleId: String,
+        gameId: String,
+        status: GameStatus,
+        rating: Int,
+        review: String,
+    ): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        val local = dao.getGameById(gameId)
+            ?: return Result.failure(IllegalStateException("Игра не найдена"))
+        val updated = local.copy(
+            status = status.name,
+            rating = if (status == GameStatus.COMPLETED) rating.coerceIn(0, 5) else 0,
+            review = review.trim().take(400),
+            completedAt = if (status == GameStatus.COMPLETED) (local.completedAt ?: now) else null,
+            revision = local.revision + 1L,
+            updatedAt = now,
+        )
+        dao.upsertGame(updated)
+        enqueueGameEvent(coupleId, "UPDATE", updated)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun deleteGame(coupleId: String, gameId: String): Result<Unit> = try {
+        val now = System.currentTimeMillis()
+        val local = dao.getGameById(gameId) ?: return Result.success(Unit)
+        val tombstone = local.copy(
+            deletedAt = now,
+            revision = local.revision + 1L,
+            updatedAt = now,
+        )
+        dao.upsertGame(tombstone)
+        enqueueGameEvent(coupleId, "DELETE", tombstone)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    private fun sanitizeHttpUrl(raw: String): String {
+        val trimmed = raw.trim().take(300)
+        if (trimmed.isEmpty()) return ""
+        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        return runCatching {
+            val uri = Uri.parse(withScheme)
+            val scheme = uri.scheme?.lowercase()
+            if (scheme in setOf("http", "https") && !uri.host.isNullOrBlank()) withScheme else ""
+        }.getOrDefault("")
+    }
+
     // --- Event Queue Helpers ---
 
     private suspend fun enqueueCoupleEvent(coupleId: String, entity: CoupleSpaceEntity) {
@@ -831,6 +1110,78 @@ class CoupleRepository(
                 payloadJson = payload,
                 photoLocalPath = if (opType == "CREATE") entity.localPhotoPath else null,
                 photoRemoteName = if (opType == "CREATE") entity.photoRemoteName else null,
+                createdAt = entity.updatedAt,
+            ),
+        )
+    }
+
+    private suspend fun enqueueWishlistEvent(coupleId: String, opType: String, entity: WishlistItemEntity) {
+        val opId = "wish_${UUID.randomUUID()}"
+        val payload = JSONObject().apply {
+            put("opId", opId)
+            put("entityType", YandexDiskSyncEngine.ENTITY_WISHLIST)
+            put("data", JSONObject().apply {
+                put("id", entity.id)
+                put("authorUid", entity.authorUid)
+                put("ownerPartner", entity.ownerPartner)
+                put("memberUids", csvToJsonArray(entity.memberUidsCsv))
+                put("title", entity.title)
+                put("notes", entity.notes)
+                put("link", entity.link)
+                put("priceHint", entity.priceHint)
+                put("priority", entity.priority)
+                put("purchased", entity.purchased)
+                put("revision", entity.revision)
+                put("createdAt", entity.createdAt)
+                put("updatedAt", entity.updatedAt)
+                if (entity.deletedAt == null) put("deletedAt", JSONObject.NULL) else put("deletedAt", entity.deletedAt)
+            })
+        }.toString()
+        dao.enqueueOp(
+            PendingSyncOpEntity(
+                opId = opId,
+                coupleId = coupleId,
+                entityType = YandexDiskSyncEngine.ENTITY_WISHLIST,
+                entityId = entity.id,
+                opType = opType,
+                payloadJson = payload,
+                createdAt = entity.updatedAt,
+            ),
+        )
+    }
+
+    private suspend fun enqueueGameEvent(coupleId: String, opType: String, entity: GameEntity) {
+        val opId = "game_${UUID.randomUUID()}"
+        val payload = JSONObject().apply {
+            put("opId", opId)
+            put("entityType", YandexDiskSyncEngine.ENTITY_GAME)
+            put("data", JSONObject().apply {
+                put("id", entity.id)
+                put("authorUid", entity.authorUid)
+                put("addedBy", entity.addedBy)
+                put("memberUids", csvToJsonArray(entity.memberUidsCsv))
+                put("title", entity.title)
+                put("platform", entity.platform)
+                put("genre", entity.genre)
+                put("coop", entity.coop)
+                put("status", entity.status)
+                put("rating", entity.rating)
+                put("review", entity.review)
+                if (entity.completedAt == null) put("completedAt", JSONObject.NULL) else put("completedAt", entity.completedAt)
+                put("revision", entity.revision)
+                put("createdAt", entity.createdAt)
+                put("updatedAt", entity.updatedAt)
+                if (entity.deletedAt == null) put("deletedAt", JSONObject.NULL) else put("deletedAt", entity.deletedAt)
+            })
+        }.toString()
+        dao.enqueueOp(
+            PendingSyncOpEntity(
+                opId = opId,
+                coupleId = coupleId,
+                entityType = YandexDiskSyncEngine.ENTITY_GAME,
+                entityId = entity.id,
+                opType = opType,
+                payloadJson = payload,
                 createdAt = entity.updatedAt,
             ),
         )

@@ -4,10 +4,12 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.example.data.CoupleSpaceDoc
 import com.example.data.DateIdeaDoc
+import com.example.data.GameDoc
 import com.example.data.LoveNoteDoc
 import com.example.data.MemoryDoc
 import com.example.data.SpecialDateDoc
 import com.example.data.UserProfileDoc
+import com.example.data.WishlistItemDoc
 
 private fun encodeList(values: List<String>): String =
     values.filter { it.isNotBlank() }.distinct().joinToString(",")
@@ -51,6 +53,10 @@ data class CoupleSpaceEntity(
     val hugCount: Long,
     val lastHugBy: String?,
     val lastHugAt: Long,
+    val helpPingAt: Long = 0L,
+    val helpPingMessage: String = "",
+    val helpPingError: String = "",
+    val helpPingSeenAt: Long = 0L,
     val revision: Long,
     val createdAt: Long,
     val updatedAt: Long,
@@ -70,6 +76,10 @@ data class CoupleSpaceEntity(
         hugCount = hugCount,
         lastHugBy = lastHugBy,
         lastHugAt = lastHugAt,
+        helpPingAt = helpPingAt,
+        helpPingMessage = helpPingMessage,
+        helpPingError = helpPingError,
+        helpPingSeenAt = helpPingSeenAt,
         revision = revision,
         createdAt = createdAt,
         updatedAt = updatedAt,
@@ -91,6 +101,10 @@ data class CoupleSpaceEntity(
             hugCount = doc.hugCount,
             lastHugBy = doc.lastHugBy,
             lastHugAt = doc.lastHugAt,
+            helpPingAt = doc.helpPingAt,
+            helpPingMessage = doc.helpPingMessage,
+            helpPingError = doc.helpPingError,
+            helpPingSeenAt = doc.helpPingSeenAt,
             revision = doc.revision,
             createdAt = doc.createdAt,
             updatedAt = doc.updatedAt,
@@ -295,6 +309,124 @@ data class MemoryEntity(
             epochDay = doc.epochDay,
             photoRemoteName = doc.photoRemoteName,
             localPhotoPath = localPhotoPath,
+            revision = doc.revision,
+            createdAt = doc.createdAt,
+            updatedAt = doc.updatedAt,
+            deletedAt = doc.deletedAt,
+        )
+    }
+}
+
+@Entity(tableName = "wishlist_items")
+data class WishlistItemEntity(
+    @PrimaryKey val id: String,
+    val coupleId: String,
+    val authorUid: String,
+    val ownerPartner: String,
+    val memberUidsCsv: String,
+    val title: String,
+    val notes: String,
+    val link: String,
+    val priceHint: String,
+    val priority: String,
+    val purchased: Boolean,
+    val revision: Long,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null,
+) {
+    fun toDoc(): WishlistItemDoc = WishlistItemDoc(
+        id = id,
+        authorUid = authorUid,
+        ownerPartner = ownerPartner,
+        memberUids = decodeList(memberUidsCsv),
+        title = title,
+        notes = notes,
+        link = link,
+        priceHint = priceHint,
+        priority = priority,
+        purchased = purchased,
+        revision = revision,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt,
+    )
+
+    companion object {
+        fun fromDoc(coupleId: String, doc: WishlistItemDoc): WishlistItemEntity = WishlistItemEntity(
+            id = doc.id,
+            coupleId = coupleId,
+            authorUid = doc.authorUid,
+            ownerPartner = doc.ownerPartner,
+            memberUidsCsv = encodeList(doc.memberUids),
+            title = doc.title,
+            notes = doc.notes,
+            link = doc.link,
+            priceHint = doc.priceHint,
+            priority = doc.priority,
+            purchased = doc.purchased,
+            revision = doc.revision,
+            createdAt = doc.createdAt,
+            updatedAt = doc.updatedAt,
+            deletedAt = doc.deletedAt,
+        )
+    }
+}
+
+@Entity(tableName = "games")
+data class GameEntity(
+    @PrimaryKey val id: String,
+    val coupleId: String,
+    val authorUid: String,
+    val addedBy: String,
+    val memberUidsCsv: String,
+    val title: String,
+    val platform: String,
+    val genre: String,
+    val coop: Boolean,
+    val status: String,
+    val rating: Int,
+    val review: String,
+    val completedAt: Long? = null,
+    val revision: Long,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val deletedAt: Long? = null,
+) {
+    fun toDoc(): GameDoc = GameDoc(
+        id = id,
+        authorUid = authorUid,
+        addedBy = addedBy,
+        memberUids = decodeList(memberUidsCsv),
+        title = title,
+        platform = platform,
+        genre = genre,
+        coop = coop,
+        status = status,
+        rating = rating,
+        review = review,
+        completedAt = completedAt,
+        revision = revision,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt,
+    )
+
+    companion object {
+        fun fromDoc(coupleId: String, doc: GameDoc): GameEntity = GameEntity(
+            id = doc.id,
+            coupleId = coupleId,
+            authorUid = doc.authorUid,
+            addedBy = doc.addedBy,
+            memberUidsCsv = encodeList(doc.memberUids),
+            title = doc.title,
+            platform = doc.platform,
+            genre = doc.genre,
+            coop = doc.coop,
+            status = doc.status,
+            rating = doc.rating,
+            review = doc.review,
+            completedAt = doc.completedAt,
             revision = doc.revision,
             createdAt = doc.createdAt,
             updatedAt = doc.updatedAt,

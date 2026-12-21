@@ -75,6 +75,26 @@ interface OnlyForUsDao {
     @Query("UPDATE memories SET localPhotoPath = :localPath WHERE id = :id")
     suspend fun updateMemoryLocalPhoto(id: String, localPath: String?)
 
+    // --- Wishlist ---
+    @Query("SELECT * FROM wishlist_items WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY purchased ASC, createdAt DESC")
+    fun observeWishlistItems(coupleId: String): Flow<List<WishlistItemEntity>>
+
+    @Query("SELECT * FROM wishlist_items WHERE id = :id LIMIT 1")
+    suspend fun getWishlistItemById(id: String): WishlistItemEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWishlistItem(entity: WishlistItemEntity)
+
+    // --- Games ---
+    @Query("SELECT * FROM games WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY status DESC, rating DESC, createdAt DESC")
+    fun observeGames(coupleId: String): Flow<List<GameEntity>>
+
+    @Query("SELECT * FROM games WHERE id = :id LIMIT 1")
+    suspend fun getGameById(id: String): GameEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGame(entity: GameEntity)
+
     // --- Sync Queue ---
     @Query("SELECT * FROM pending_sync_ops WHERE coupleId = :coupleId ORDER BY createdAt ASC")
     suspend fun getPendingOps(coupleId: String): List<PendingSyncOpEntity>
