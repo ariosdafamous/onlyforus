@@ -62,14 +62,62 @@ jobs:
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \n\r' | base64 --decode > "$GITHUB_WORKSPACE/onlyforus-release.jks"
           SIZE=$(wc -c < "$GITHUB_WORKSPACE/onlyforus-release.jks")
           echo "Decoded keystore size: $SIZE bytes"
-          if ! keytool -list -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
-            echo "DIAGNOSTIC: keytool could not open keystore with ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS."
-            echo "Keystore password length: ${#ANDROID_KEYSTORE_PASSWORD}, Key password length: ${#ANDROID_KEY_PASSWORD}, Alias length: ${#ANDROID_KEY_ALIAS}"
-            echo "Tip: verify locally with: keytool -list -v -keystore onlyforus-release.jks"
-            echo "Also re-encode on Windows with PowerShell: [Convert]::ToBase64String([IO.File]::ReadAllBytes('C:\\Users\\leva\\onlyforus-release.jks')) | Set-Clipboard"
+
+          CLEAN_STORE_PASS=$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r\n')
+          CLEAN_KEY_PASS=$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')
+          CLEAN_ALIAS=$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d ' \r\n')
+
+          [ "$CLEAN_STORE_PASS" != "$ANDROID_KEYSTORE_PASSWORD" ] && echo "WARN: ANDROID_KEYSTORE_PASSWORD had CR/LF newline (stripped)."
+          [ "$CLEAN_KEY_PASS" != "$ANDROID_KEY_PASSWORD" ] && echo "WARN: ANDROID_KEY_PASSWORD had CR/LF newline (stripped)."
+          [ "$CLEAN_ALIAS" != "$ANDROID_KEY_ALIAS" ] && echo "WARN: ANDROID_KEY_ALIAS had spaces/newlines (stripped)."
+          case "$CLEAN_STORE_PASS" in \"*\"|\'*\') echo "WARN: ANDROID_KEYSTORE_PASSWORD starts and ends with quotes." ;; esac
+          case "$CLEAN_KEY_PASS" in \"*\"|\'*\') echo "WARN: ANDROID_KEY_PASSWORD starts and ends with quotes." ;; esac
+          echo "Lengths -> store_pass=${#CLEAN_STORE_PASS}, key_pass=${#CLEAN_KEY_PASS}, alias=${#CLEAN_ALIAS}"
+
+          export CLEAN_STORE_PASS CLEAN_KEY_PASS CLEAN_ALIAS
+          echo "::add-mask::$CLEAN_STORE_PASS"
+          echo "::add-mask::$CLEAN_KEY_PASS"
+
+          # 1. Check store password
+          if ! keytool -list -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -storepass:env CLEAN_STORE_PASS >/dev/null 2>&1; then
+            echo "FAIL [1/3]: STORE_PASSWORD cannot open onlyforus-release.jks."
+            echo "Fix: Re-copy exact password that worked in 'keytool -list' on Windows into GitHub secret ANDROID_KEYSTORE_PASSWORD."
             exit 1
           fi
-          echo "Keystore pre-flight OK (store password & alias matched)."
+          echo "OK [1/3]: STORE_PASSWORD opens keystore."
+
+          # 2. Check alias
+          if ! keytool -list -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -storepass:env CLEAN_STORE_PASS -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
+            echo "FAIL [2/3]: Alias '$CLEAN_ALIAS' not found. Available aliases in keystore:"
+            keytool -list -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -storepass:env CLEAN_STORE_PASS | grep "PrivateKeyEntry" || true
+            exit 1
+          fi
+          echo "OK [2/3]: Alias '$CLEAN_ALIAS' exists."
+
+          # 3. Check private key password (does NOT modify keystore)
+          if ! keytool -certreq -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -alias "$CLEAN_ALIAS" -storepass:env CLEAN_STORE_PASS -keypass:env CLEAN_KEY_PASS -file /tmp/preflight.csr >/dev/null 2>&1; then
+            rm -f /tmp/preflight.csr
+            echo "FAIL [3/3]: KEY_PASSWORD cannot unlock private key for alias '$CLEAN_ALIAS'."
+            if keytool -certreq -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -alias "$CLEAN_ALIAS" -storepass:env CLEAN_STORE_PASS -keypass:env CLEAN_STORE_PASS -file /tmp/preflight.csr >/dev/null 2>&1; then
+              rm -f /tmp/preflight.csr
+              echo "HINT: STORE_PASSWORD *does* unlock the private key! Update GitHub secret ANDROID_KEY_PASSWORD to match ANDROID_KEYSTORE_PASSWORD."
+            fi
+            exit 1
+          fi
+          rm -f /tmp/preflight.csr
+          echo "OK [3/3]: KEY_PASSWORD unlocks private key."
+
+          {
+            echo "CLEAN_STORE_PASS<<__OFU_EOF__"
+            echo "$CLEAN_STORE_PASS"
+            echo "__OFU_EOF__"
+            echo "CLEAN_KEY_PASS<<__OFU_EOF__"
+            echo "$CLEAN_KEY_PASS"
+            echo "__OFU_EOF__"
+            echo "CLEAN_ALIAS<<__OFU_EOF__"
+            echo "$CLEAN_ALIAS"
+            echo "__OFU_EOF__"
+          } >> "$GITHUB_ENV"
 
       - name: Remove legacy Firebase files from workspace
         run: |
@@ -90,12 +138,12 @@ jobs:
       - name: Build signed release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/onlyforus-release.jks
-          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          STORE_PASSWORD: ${{ env.CLEAN_STORE_PASS }}
+          KEY_PASSWORD: ${{ env.CLEAN_KEY_PASS }}
+          KEY_ALIAS: ${{ env.CLEAN_ALIAS }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease
+          ./gradlew assembleRelease --no-configuration-cache
 
       - name: Verify APK signing SHA-256
         run: |
