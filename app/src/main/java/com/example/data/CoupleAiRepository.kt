@@ -1,23 +1,21 @@
 package com.example.data
 
-import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withTimeout
+import com.example.data.gigachat.GigaChatKeyStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 data class GeneratedDateIdea(
     val title: String,
@@ -25,129 +23,53 @@ data class GeneratedDateIdea(
     val category: IdeaCategory,
 )
 
-private const val TAG = "CoupleAiRepository"
-private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+/**
+ * Direct client for Sber's official GigaChat API (Freemium `GIGACHAT_API_PERS`).
+ * Uses the user's on-device Authorization Key from [GigaChatKeyStore] — NO secrets are bundled in the APK.
+ * TLS verification stays strictly enabled via res/xml/network_security_config.xml (Russian Trusted CA).
+ */
+class CoupleAiRepository(
+    private val authKeyProvider: () -> String? = { null },
+    private val modelName: String = DEFAULT_MODEL,
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .build(),
+) {
+    private val systemInstruction =
+        "Ты — бережный и тактичный помощник для пары: Лёвы (он) и Ульяши (она). " +
+            "Всегда пиши по-русски, тепло, живо и естественно, без пафоса, штампов, " +
+            "лишних кавычек и markdown-разметки. Соблюдай род: Лёва — мужской, Ульяша — женский."
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
-)
+    private val tokenMutex = Mutex()
+    private var cachedToken: String? = null
+    private var cachedTokenExpiresAtMs: Long = 0L
+    private var cachedTokenSourceKey: String? = null
 
-class CoupleAiRepository {
-
-    private val sharedSystemInstruction = content {
-        text(
-            "Ты — бережный и тактичный помощник для пары: Лёвы (он) и Ульяши (она). " +
-                "Всегда пиши по-русски, тепло, живо и естественно, без пафоса, штампов, " +
-                "лишних кавычек и markdown-разметки. Соблюдай род: Лёва — мужской, Ульяша — женский.",
-        )
+    fun clearCachedToken() {
+        cachedToken = null
+        cachedTokenExpiresAtMs = 0L
+        cachedTokenSourceKey = null
     }
 
-    private fun createTextModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            systemInstruction = sharedSystemInstruction,
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            },
-        )
-
-    private val ideasSchema = Schema.obj(
-        properties = mapOf(
-            "ideas" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "title" to Schema.string(description = "Короткое название идеи на русском, до 6 слов"),
-                        "details" to Schema.string(description = "Тёплое конкретное описание в 1–2 предложения"),
-                        "category" to Schema.enumeration(
-                            values = IdeaCategory.entries.map { it.name },
-                            description = "Категория идеи",
-                        ),
-                    ),
-                ),
-                description = "Список из 3 разнообразных идей для пары",
-            ),
-        ),
-    )
-
-    private fun createIdeasModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            systemInstruction = sharedSystemInstruction,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = ideasSchema
-                maxOutputTokens = 4096
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            },
-        )
-
-    private val primaryTextModel by lazy {
-        createTextModel(PRIMARY_MODEL, ThinkingLevel.LOW)
-    }
-
-    private val fallbackTextModel by lazy {
-        createTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
-    }
-
-    private val primaryIdeasModel by lazy {
-        createIdeasModel(PRIMARY_MODEL, ThinkingLevel.LOW)
-    }
-
-    private val fallbackIdeasModel by lazy {
-        createIdeasModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL)
-    }
-
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
+    suspend fun verifyAuthKey(rawAuthKey: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleaned = GigaChatKeyStore.normalizeAuthKey(rawAuthKey)
+            if (cleaned.length < 16) {
+                throw SyncApiException(
+                    httpCode = 400,
+                    message = "Похоже, ключ авторизации GigaChat слишком короткий.",
+                )
             }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        return false
-    }
-
-    private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        block: suspend (GenerativeModel) -> T,
-    ): T {
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                throw e
+            val token = requestAccessToken(cleaned)
+            tokenMutex.withLock {
+                cachedToken = token.accessToken
+                cachedTokenExpiresAtMs = token.expiresAtMs
+                cachedTokenSourceKey = cleaned
             }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            Unit
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
     suspend fun streamLoveNote(
@@ -172,18 +94,7 @@ class CoupleAiRepository {
             }
             append(" Выдай только сам текст записки без подписи, заголовка и кавычек.")
         }
-
-        return runWithFallback(primaryTextModel, fallbackTextModel) { model ->
-            val accumulated = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onChunk(accumulated.toString())
-                }
-            }
-            accumulated.toString().trim()
-        }
+        return callChatText(prompt = prompt, temperature = 0.75, maxTokens = 450, onChunk = onChunk)
     }
 
     suspend fun streamDailyQuestion(
@@ -206,52 +117,66 @@ class CoupleAiRepository {
             }
             append(" Выдай только сам вопрос без вступлений и кавычек.")
         }
-
-        return runWithFallback(primaryTextModel, fallbackTextModel) { model ->
-            val accumulated = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onChunk(accumulated.toString())
-                }
-            }
-            accumulated.toString().trim()
-        }
+        return callChatText(prompt = prompt, temperature = 0.85, maxTokens = 260, onChunk = onChunk)
     }
 
     suspend fun generateDateIdeas(
         wishHint: String,
         preferredCategory: IdeaCategory?,
         existingTitles: List<String>,
-    ): List<GeneratedDateIdea> {
+    ): List<GeneratedDateIdea> = withContext(Dispatchers.IO) {
         val prompt = buildString {
-            append("Предложи ровно 3 свежие, реалистичные идеи для Лёвы и Ульяши.")
+            append("Предложи ровно 3 свежие, реалистичные идеи для Лёвы и Ульяши. ")
             if (preferredCategory != null) {
-                append(" Предпочтительная категория: ${preferredCategory.label} (${preferredCategory.name}).")
+                append("Предпочтительная категория: ${preferredCategory.label} (${preferredCategory.name}). ")
             }
             if (wishHint.isNotBlank()) {
-                append(" Пожелание пары: «${wishHint.trim()}».")
+                append("Пожелание пары: «${wishHint.trim()}». ")
             }
             if (existingTitles.isNotEmpty()) {
-                val sample = existingTitles.take(15).joinToString("; ")
-                append(" Не повторяй уже сохранённые идеи: $sample.")
+                append("Не повторяй: ${existingTitles.take(15).joinToString("; ")}. ")
             }
+            append(
+                "Ответь строго JSON-объектом вида: " +
+                    "{\"ideas\":[{\"title\":\"...\",\"details\":\"...\",\"category\":\"DATE|HOME|TRAVEL|GIFT\"}]} " +
+                    "без пояснений и без ```.",
+            )
         }
 
-        val rawJson = runWithFallback(primaryIdeasModel, fallbackIdeasModel) { model ->
-            val accumulated = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
+        val payload = buildChatPayload(
+            prompt = prompt,
+            stream = false,
+            temperature = 0.7,
+            maxTokens = 1000,
+        )
+
+        val rawBody = executeWithTokenRetry { accessToken ->
+            val request = Request.Builder()
+                .url(GIGACHAT_CHAT_URL)
+                .header("Authorization", "Bearer $accessToken")
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("Accept", "application/json")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            httpClient.newCall(request).execute().use { response ->
+                val text = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw SyncApiException(response.code, extractApiError(text, response.code))
                 }
+                text
             }
-            accumulated.toString()
         }
 
-        val root = JSONObject(rawJson)
-        val array = root.getJSONArray("ideas")
+        val wrapper = JSONObject(rawBody)
+        val modelText = wrapper.optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.optString("content")
+            ?.takeIf { it.isNotBlank() }
+            ?: throw SyncApiException(502, "GigaChat вернул пустой ответ.")
+
+        val jsonPayload = extractJsonObject(modelText)
+        val array = jsonPayload.getJSONArray("ideas")
         val results = mutableListOf<GeneratedDateIdea>()
         for (i in 0 until array.length()) {
             val item = array.getJSONObject(i)
@@ -268,6 +193,201 @@ class CoupleAiRepository {
                 )
             }
         }
-        return results
+        results
+    }
+
+    private suspend fun callChatText(
+        prompt: String,
+        temperature: Double,
+        maxTokens: Int,
+        onChunk: (String) -> Unit,
+    ): String = withContext(Dispatchers.IO) {
+        val payload = buildChatPayload(
+            prompt = prompt,
+            stream = true,
+            temperature = temperature,
+            maxTokens = maxTokens,
+        )
+
+        executeWithTokenRetry { accessToken ->
+            val request = Request.Builder()
+                .url(GIGACHAT_CHAT_URL)
+                .header("Authorization", "Bearer $accessToken")
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("Accept", "text/event-stream, application/json")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                if (!response.isSuccessful) {
+                    val errBody = response.body?.string().orEmpty()
+                    throw SyncApiException(response.code, extractApiError(errBody, response.code))
+                }
+
+                if ("text/event-stream" in contentType) {
+                    val stream = response.body?.byteStream()
+                        ?: throw SyncApiException(502, "Пустой поток ответа от GigaChat.")
+                    var accumulated = ""
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
+                        var line = reader.readLine()
+                        while (line != null) {
+                            val trimmed = line.trim()
+                            if (trimmed.startsWith("data:")) {
+                                val data = trimmed.removePrefix("data:").trim()
+                                if (data == "[DONE]") break
+                                val chunkObj = runCatching { JSONObject(data) }.getOrNull()
+                                val delta = chunkObj?.optJSONArray("choices")
+                                    ?.optJSONObject(0)
+                                    ?.optJSONObject("delta")
+                                    ?.optString("content")
+                                    .orEmpty()
+                                if (delta.isNotEmpty()) {
+                                    accumulated += delta
+                                    onChunk(accumulated)
+                                }
+                            }
+                            line = reader.readLine()
+                        }
+                    }
+                    accumulated.trim()
+                } else {
+                    val body = response.body?.string().orEmpty()
+                    val text = runCatching {
+                        JSONObject(body)
+                            .optJSONArray("choices")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("message")
+                            ?.optString("content")
+                    }.getOrNull().orEmpty().trim()
+                    if (text.isNotEmpty()) onChunk(text)
+                    text
+                }
+            }
+        }
+    }
+
+    private suspend fun <T> executeWithTokenRetry(block: (String) -> T): T {
+        val authKey = authKeyProvider()?.let(GigaChatKeyStore::normalizeAuthKey)
+            ?.takeIf { it.isNotBlank() }
+            ?: throw SyncApiException(
+                httpCode = 401,
+                message = "GigaChat ещё не настроен. Добавьте ключ авторизации в Профиле (раздел GigaChat).",
+            )
+
+        val token = getValidAccessToken(authKey, forceRefresh = false)
+        return try {
+            block(token)
+        } catch (e: SyncApiException) {
+            if (e.httpCode == 401) {
+                val refreshed = getValidAccessToken(authKey, forceRefresh = true)
+                block(refreshed)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun getValidAccessToken(authKey: String, forceRefresh: Boolean): String =
+        tokenMutex.withLock {
+            val now = System.currentTimeMillis()
+            val current = cachedToken
+            if (!forceRefresh &&
+                current != null &&
+                cachedTokenSourceKey == authKey &&
+                now < cachedTokenExpiresAtMs - TOKEN_REFRESH_MARGIN_MS
+            ) {
+                return@withLock current
+            }
+            val fresh = requestAccessToken(authKey)
+            cachedToken = fresh.accessToken
+            cachedTokenExpiresAtMs = fresh.expiresAtMs
+            cachedTokenSourceKey = authKey
+            fresh.accessToken
+        }
+
+    private fun requestAccessToken(authKey: String): GigaChatToken {
+        val formBody = FormBody.Builder()
+            .add("scope", GIGACHAT_SCOPE_PERS)
+            .build()
+
+        val request = Request.Builder()
+            .url(GIGACHAT_OAUTH_URL)
+            .header("Accept", "application/json")
+            .header("RqUID", UUID.randomUUID().toString())
+            .header("Authorization", "Basic $authKey")
+            .post(formBody)
+            .build()
+
+        return httpClient.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val msg = when (response.code) {
+                    400, 401, 403 -> "Неверный ключ авторизации GigaChat. Проверьте ключ в developers.sber.ru."
+                    429 -> "Превышен лимит запросов к GigaChat. Попробуйте чуть позже."
+                    else -> extractApiError(raw, response.code)
+                }
+                throw SyncApiException(response.code, msg)
+            }
+            val json = JSONObject(raw)
+            val token = json.optString("access_token").takeIf { it.isNotBlank() }
+                ?: throw SyncApiException(502, "Не удалось получить токен доступа GigaChat.")
+            val expiresAt = json.optLong("expires_at", System.currentTimeMillis() + 25 * 60_000L)
+            GigaChatToken(accessToken = token, expiresAtMs = expiresAt)
+        }
+    }
+
+    private fun buildChatPayload(
+        prompt: String,
+        stream: Boolean,
+        temperature: Double,
+        maxTokens: Int,
+    ): String {
+        val messages = JSONArray().apply {
+            put(JSONObject().put("role", "system").put("content", systemInstruction))
+            put(JSONObject().put("role", "user").put("content", prompt))
+        }
+        return JSONObject().apply {
+            put("model", modelName)
+            put("messages", messages)
+            put("stream", stream)
+            put("temperature", temperature)
+            put("max_tokens", maxTokens)
+        }.toString()
+    }
+
+    private fun extractApiError(raw: String, code: Int): String {
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+        val msg = obj?.optString("message")?.takeIf { it.isNotBlank() }
+            ?: obj?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+            ?: obj?.optString("error")?.takeIf { it.isNotBlank() }
+        return msg ?: when (code) {
+            401, 403 -> "Ошибка доступа к GigaChat ($code). Проверьте ключ в Профиле."
+            429 -> "Лимит запросов GigaChat временно исчерпан. Попробуйте позже."
+            else -> "Ошибка GigaChat ($code)"
+        }
+    }
+
+    private fun extractJsonObject(raw: String): JSONObject {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start in 0 until end) {
+            return JSONObject(raw.substring(start, end + 1))
+        }
+        return JSONObject(raw)
+    }
+
+    private data class GigaChatToken(
+        val accessToken: String,
+        val expiresAtMs: Long,
+    )
+
+    companion object {
+        const val DEFAULT_MODEL = "GigaChat"
+        private const val GIGACHAT_OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
+        private const val GIGACHAT_CHAT_URL = "https://api.giga.chat/v1/chat/completions"
+        private const val GIGACHAT_SCOPE_PERS = "GIGACHAT_API_PERS"
+        private const val TOKEN_REFRESH_MARGIN_MS = 60_000L
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

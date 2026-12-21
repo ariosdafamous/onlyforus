@@ -1,5 +1,6 @@
 package com.example.ui.auth
 
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,7 +36,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,31 +53,56 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.Partner
+import com.example.data.yandex.YandexSession
+import com.example.data.yandex.YandexSessionStore
 import com.example.ui.components.PartnerAvatar
+import com.yandex.authsdk.YandexAuthResult
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit,
+    sessionStore: YandexSessionStore,
+    onAuthSuccess: (YandexSession) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val yandexSdk = remember(context) { createYandexAuthSdk(context) }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = { /* stay on AuthScreen with interactive Google Sign-In button */ },
-            scope = scope,
-        )
+    val authLauncher = rememberLauncherForActivityResult(
+        contract = yandexSdk.contract,
+    ) { result ->
+        when (result) {
+            is YandexAuthResult.Success -> {
+                isLoading = true
+                errorMessage = null
+                completeYandexSignIn(
+                    accessToken = result.token.value,
+                    sessionStore = sessionStore,
+                    scope = scope,
+                    onSuccess = { session ->
+                        isLoading = false
+                        onAuthSuccess(session)
+                    },
+                    onError = { msg ->
+                        isLoading = false
+                        errorMessage = msg
+                    },
+                )
+            }
+            is YandexAuthResult.Failure -> {
+                isLoading = false
+                errorMessage = result.exception.localizedMessage
+                    ?: "Не удалось войти через Яндекс ID"
+            }
+            YandexAuthResult.Cancelled -> {
+                isLoading = false
+            }
+        }
     }
 
     Box(
@@ -182,7 +207,7 @@ fun AuthScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Личное пространство для записок, настроения, идей свиданий и важных дат — с мгновенной синхронизацией между вашими телефонами.",
+                            text = "Личное пространство для записок, настроения, идей свиданий и фото — работает офлайн и синхронизируется через Яндекс Диск.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -205,7 +230,7 @@ fun AuthScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Защищено вашим Google-аккаунтом и общим кодом пары",
+                                    text = "Яндекс ID + общая папка Яндекс Диска",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
@@ -234,22 +259,7 @@ fun AuthScreen(
                             onClick = {
                                 errorMessage = null
                                 isLoading = true
-                                onGoogleSignInClicked(
-                                    context = context,
-                                    credentialManager = credentialManager,
-                                    onAuthSuccess = {
-                                        isLoading = false
-                                        onAuthSuccess()
-                                    },
-                                    onAuthError = { msg ->
-                                        isLoading = false
-                                        errorMessage = msg
-                                    },
-                                    onAuthCancelled = {
-                                        isLoading = false
-                                    },
-                                    scope = scope,
-                                )
+                                authLauncher.launch(createYandexLoginOptions())
                             },
                             enabled = !isLoading,
                             shape = RoundedCornerShape(50),
@@ -260,7 +270,7 @@ fun AuthScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(54.dp)
-                                .testTag("google_sign_in_button"),
+                                .testTag("yandex_sign_in_button"),
                         ) {
                             if (isLoading) {
                                 CircularProgressIndicator(
@@ -276,7 +286,7 @@ fun AuthScreen(
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = "Войти через Google",
+                                    text = "Войти через Яндекс ID",
                                     style = MaterialTheme.typography.labelLarge,
                                 )
                             }

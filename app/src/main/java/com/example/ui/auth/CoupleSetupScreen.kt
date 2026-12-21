@@ -49,14 +49,16 @@ import com.example.ui.components.PartnerAvatar
 @Composable
 fun CoupleSetupScreen(
     isBusy: Boolean,
+    defaultFolderPath: String,
     errorMessage: String?,
-    onCreateCouple: (Partner) -> Unit,
-    onJoinCouple: (String, Partner) -> Unit,
+    onCreateCouple: (Partner, String) -> Unit,
+    onJoinCouple: (String, Partner, String) -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var selectedRole by remember { mutableStateOf(Partner.LYOVA) }
     var inviteCode by remember { mutableStateOf("") }
+    var folderPath by remember(defaultFolderPath) { mutableStateOf(defaultFolderPath) }
 
     Box(
         modifier = modifier
@@ -134,10 +136,23 @@ fun CoupleSetupScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+            OutlinedTextField(
+                value = folderPath,
+                onValueChange = { folderPath = it.take(120) },
+                label = { Text("Общая папка на Яндекс Диске") },
+                placeholder = { Text("disk:/OnlyForUs") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("setup_folder_path_input"),
+            )
+
+            Spacer(modifier = Modifier.height(18.dp))
 
             Button(
-                onClick = { onCreateCouple(selectedRole) },
+                onClick = { onCreateCouple(selectedRole, folderPath) },
                 enabled = !isBusy,
                 shape = RoundedCornerShape(50),
                 modifier = Modifier
@@ -203,7 +218,7 @@ fun CoupleSetupScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
-                        onClick = { onJoinCouple(inviteCode, selectedRole) },
+                        onClick = { onJoinCouple(inviteCode, selectedRole, folderPath) },
                         enabled = !isBusy && inviteCode.length >= 6,
                         shape = RoundedCornerShape(50),
                         modifier = Modifier

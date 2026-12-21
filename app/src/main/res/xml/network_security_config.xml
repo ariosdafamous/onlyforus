@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- Trust official Russian Ministry of Digital Development Root/Sub CAs strictly for GigaChat / Sber API -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">sberbank.ru</domain>
+        <domain includeSubdomains="true">giga.chat</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/russian_trusted_root_ca" />
+            <certificates src="@raw/russian_trusted_sub_ca" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

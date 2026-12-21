@@ -58,14 +58,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.data.CoupleAiRepository
 import com.example.data.MoodType
 import com.example.data.Partner
+import com.example.data.SyncStatus
+import com.example.data.gigachat.GigaChatKeyStore
+import com.example.data.yandex.YandexSessionStore
 import com.example.ui.auth.CoupleSetupScreen
-import com.example.ui.auth.signOut
 import com.example.ui.components.AddIdeaSheet
 import com.example.ui.components.AddMemorySheet
 import com.example.ui.components.AddNoteSheet
@@ -95,11 +99,13 @@ private val Destinations = listOf(
 )
 
 @Composable
-fun CoupleApp(viewModel: CoupleViewModel) {
+fun CoupleApp(
+    viewModel: CoupleViewModel,
+    sessionStore: YandexSessionStore,
+    onSignOut: () -> Unit,
+) {
     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
 
     when (val state = screenState) {
         is CoupleScreenState.Loading -> {
@@ -124,10 +130,11 @@ fun CoupleApp(viewModel: CoupleViewModel) {
         is CoupleScreenState.NeedsSetup -> {
             CoupleSetupScreen(
                 isBusy = state.isBusy,
+                defaultFolderPath = viewModel.defaultFolderPath,
                 errorMessage = state.errorMessage,
                 onCreateCouple = viewModel::createCoupleSpace,
                 onJoinCouple = viewModel::joinCoupleSpace,
-                onSignOut = { signOut(credentialManager, scope) },
+                onSignOut = onSignOut,
             )
         }
 
@@ -154,7 +161,7 @@ fun CoupleApp(viewModel: CoupleViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                    Button(onClick = { signOut(credentialManager, scope) }) {
+                    Button(onClick = onSignOut) {
                         Text("Выйти и попробовать снова")
                     }
                 }
@@ -164,8 +171,10 @@ fun CoupleApp(viewModel: CoupleViewModel) {
         is CoupleScreenState.Ready -> {
             CoupleReadyScaffold(
                 uiState = state.data,
+                syncStatus = syncStatus,
                 viewModel = viewModel,
-                onSignOut = { signOut(credentialManager, scope) },
+                sessionStore = sessionStore,
+                onSignOut = onSignOut,
             )
         }
     }
@@ -174,7 +183,9 @@ fun CoupleApp(viewModel: CoupleViewModel) {
 @Composable
 private fun CoupleReadyScaffold(
     uiState: CoupleUiState,
+    syncStatus: SyncStatus,
     viewModel: CoupleViewModel,
+    sessionStore: YandexSessionStore,
     onSignOut: () -> Unit,
 ) {
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
@@ -187,10 +198,24 @@ private fun CoupleReadyScaffold(
     var showAddDateSheet by remember { mutableStateOf(false) }
     var showAddMemorySheet by remember { mutableStateOf(false) }
 
-    val aiViewModel: CoupleAiViewModel = viewModel()
+    val context = LocalContext.current
+    val gigaChatKeyStore = remember(context) { GigaChatKeyStore(context.applicationContext) }
+    val aiViewModel: CoupleAiViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                CoupleAiViewModel(
+                    aiRepository = CoupleAiRepository(
+                        authKeyProvider = { gigaChatKeyStore.getAuthKey() },
+                    ),
+                    gigaChatKeyStore = gigaChatKeyStore,
+                )
+            }
+        },
+    )
     val noteDraftState by aiViewModel.noteDraftState.collectAsStateWithLifecycle()
     val dailyQuestionState by aiViewModel.dailyQuestionState.collectAsStateWithLifecycle()
     val aiIdeasState by aiViewModel.ideasState.collectAsStateWithLifecycle()
+    val gigaChatConfigState by aiViewModel.gigaChatConfigState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -378,6 +403,12 @@ private fun CoupleReadyScaffold(
             memberCount = uiState.memberCount,
             activePartner = uiState.activePartner,
             startDateEpochDay = uiState.couple.startDateEpochDay,
+            syncStatus = syncStatus,
+            gigaChatConfigState = gigaChatConfigState,
+            onSyncNow = viewModel::syncNow,
+            onUpdateFolderPath = viewModel::updateSharedFolderPath,
+            onSaveGigaChatKey = aiViewModel::saveGigaChatKey,
+            onClearGigaChatKey = aiViewModel::clearGigaChatKey,
             onSelectPartner = {
                 viewModel.setActivePartner(it)
                 showProfileSheet = false
@@ -387,7 +418,10 @@ private fun CoupleReadyScaffold(
                 viewModel.notifyCodeCopied()
             },
             onSignOut = onSignOut,
-            onDismiss = { showProfileSheet = false },
+            onDismiss = {
+                aiViewModel.dismissGigaChatMessage()
+                showProfileSheet = false
+            },
         )
     }
 

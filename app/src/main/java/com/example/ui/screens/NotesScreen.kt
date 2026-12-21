@@ -173,7 +173,7 @@ private fun NoteCard(
     val author = Partner.fromStored(note.author)
     val category = NoteCategory.fromStored(note.category)
     val paperColor = notePaperColor(NotePaperTint.fromStored(note.paperTint))
-    val createdMillis = note.createdAt?.toDate()?.time ?: 0L
+    val createdMillis = note.createdAt
 
     Surface(
         modifier = Modifier

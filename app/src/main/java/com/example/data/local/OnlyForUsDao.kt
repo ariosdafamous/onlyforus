@@ -1,0 +1,103 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface OnlyForUsDao {
+
+    // --- User Profile ---
+    @Query("SELECT * FROM user_profiles WHERE userId = :userId LIMIT 1")
+    fun observeUserProfile(userId: String): Flow<UserProfileEntity?>
+
+    @Query("SELECT * FROM user_profiles WHERE userId = :userId LIMIT 1")
+    suspend fun getUserProfile(userId: String): UserProfileEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertUserProfile(entity: UserProfileEntity)
+
+    // --- Couple Space ---
+    @Query("SELECT * FROM couple_spaces WHERE id = :coupleId LIMIT 1")
+    fun observeCoupleSpace(coupleId: String): Flow<CoupleSpaceEntity?>
+
+    @Query("SELECT * FROM couple_spaces WHERE id = :coupleId LIMIT 1")
+    suspend fun getCoupleSpace(coupleId: String): CoupleSpaceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCoupleSpace(entity: CoupleSpaceEntity)
+
+    // --- Notes ---
+    @Query("SELECT * FROM love_notes WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY createdAt DESC")
+    fun observeNotes(coupleId: String): Flow<List<LoveNoteEntity>>
+
+    @Query("SELECT * FROM love_notes WHERE id = :id LIMIT 1")
+    suspend fun getNoteById(id: String): LoveNoteEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNote(entity: LoveNoteEntity)
+
+    // --- Ideas ---
+    @Query("SELECT * FROM date_ideas WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY done ASC, favorite DESC, createdAt DESC")
+    fun observeIdeas(coupleId: String): Flow<List<DateIdeaEntity>>
+
+    @Query("SELECT * FROM date_ideas WHERE id = :id LIMIT 1")
+    suspend fun getIdeaById(id: String): DateIdeaEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertIdea(entity: DateIdeaEntity)
+
+    // --- Special Dates ---
+    @Query("SELECT * FROM special_dates WHERE coupleId = :coupleId AND deletedAt IS NULL")
+    fun observeSpecialDates(coupleId: String): Flow<List<SpecialDateEntity>>
+
+    @Query("SELECT * FROM special_dates WHERE id = :id LIMIT 1")
+    suspend fun getSpecialDateById(id: String): SpecialDateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSpecialDate(entity: SpecialDateEntity)
+
+    // --- Memories ---
+    @Query("SELECT * FROM memories WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY epochDay DESC, createdAt DESC")
+    fun observeMemories(coupleId: String): Flow<List<MemoryEntity>>
+
+    @Query("SELECT * FROM memories WHERE coupleId = :coupleId AND deletedAt IS NULL")
+    suspend fun getActiveMemories(coupleId: String): List<MemoryEntity>
+
+    @Query("SELECT * FROM memories WHERE id = :id LIMIT 1")
+    suspend fun getMemoryById(id: String): MemoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMemory(entity: MemoryEntity)
+
+    @Query("UPDATE memories SET localPhotoPath = :localPath WHERE id = :id")
+    suspend fun updateMemoryLocalPhoto(id: String, localPath: String?)
+
+    // --- Sync Queue ---
+    @Query("SELECT * FROM pending_sync_ops WHERE coupleId = :coupleId ORDER BY createdAt ASC")
+    suspend fun getPendingOps(coupleId: String): List<PendingSyncOpEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_sync_ops WHERE coupleId = :coupleId")
+    fun observePendingOpsCount(coupleId: String): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun enqueueOp(op: PendingSyncOpEntity)
+
+    @Query("DELETE FROM pending_sync_ops WHERE opId = :opId")
+    suspend fun deletePendingOp(opId: String)
+
+    @Query("UPDATE pending_sync_ops SET retryCount = retryCount + 1 WHERE opId = :opId")
+    suspend fun incrementRetry(opId: String)
+
+    // --- Processed Events (idempotent replay & hug deduplication) ---
+    @Query("SELECT EXISTS(SELECT 1 FROM processed_events WHERE eventId = :eventId)")
+    suspend fun isEventProcessed(eventId: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun markEventProcessed(event: ProcessedEventEntity)
+
+    @Query("SELECT COUNT(*) FROM processed_events WHERE eventId LIKE 'hug_%'")
+    suspend fun countProcessedHugs(): Long
+}

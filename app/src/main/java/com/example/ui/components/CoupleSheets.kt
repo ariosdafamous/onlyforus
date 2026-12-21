@@ -33,11 +33,19 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -83,7 +91,9 @@ import com.example.data.MoodType
 import com.example.data.NoteCategory
 import com.example.data.NotePaperTint
 import com.example.data.Partner
+import com.example.data.SyncStatus
 import com.example.ui.AiTextUiState
+import com.example.ui.GigaChatConfigUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,6 +102,12 @@ fun ProfileSwitcherSheet(
     memberCount: Int,
     activePartner: Partner,
     startDateEpochDay: Long?,
+    syncStatus: SyncStatus,
+    gigaChatConfigState: GigaChatConfigUiState,
+    onSyncNow: () -> Unit,
+    onUpdateFolderPath: (String) -> Unit,
+    onSaveGigaChatKey: (String) -> Unit,
+    onClearGigaChatKey: () -> Unit,
     onSelectPartner: (Partner) -> Unit,
     onPickStartDate: () -> Unit,
     onCodeCopied: () -> Unit,
@@ -101,6 +117,11 @@ fun ProfileSwitcherSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
+    var folderDraft by remember(syncStatus.sharedFolderPath) { mutableStateOf(syncStatus.sharedFolderPath) }
+    var isEditingFolder by remember { mutableStateOf(false) }
+    var isEditingGigaChat by remember { mutableStateOf(false) }
+    var gigaChatKeyDraft by remember { mutableStateOf("") }
+    var showGigaChatKey by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -188,7 +209,7 @@ fun ProfileSwitcherSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Invite Code & Sync Status Card
+            // Yandex Disk Sync & Invite Code Card
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
@@ -196,25 +217,166 @@ fun ProfileSwitcherSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (syncStatus.isSyncing) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (syncStatus.lastError == null) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
+                                contentDescription = null,
+                                tint = if (syncStatus.lastError == null) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    syncStatus.isSyncing -> "Синхронизация с Яндекс Диском…"
+                                    syncStatus.lastError != null -> "Офлайн — изменения в очереди"
+                                    memberCount >= 2 -> "Яндекс Диск синхронизирован (2 из 2)"
+                                    else -> "Яндекс Диск подключён (1 из 2)"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            val detailText = buildString {
+                                if (syncStatus.lastSyncedAt > 0L) {
+                                    append("Обновлено: ")
+                                    append(DateUtils.formatRelativeTimestamp(syncStatus.lastSyncedAt))
+                                } else {
+                                    append("Ещё не синхронизировано")
+                                }
+                                if (syncStatus.pendingOpsCount > 0) {
+                                    append(" · В очереди: ")
+                                    append(syncStatus.pendingOpsCount)
+                                }
+                            }
+                            Text(
+                                text = detailText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    if (!syncStatus.lastError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = syncStatus.lastError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (isEditingFolder) {
+                        OutlinedTextField(
+                            value = folderDraft,
+                            onValueChange = { folderDraft = it },
+                            label = { Text("Путь к общей папке") },
+                            placeholder = { Text("disk:/OnlyForUs") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("profile_folder_path_input"),
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    folderDraft = syncStatus.sharedFolderPath
+                                    isEditingFolder = false
+                                },
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Text("Отмена")
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            FilledTonalButton(
+                                onClick = {
+                                    onUpdateFolderPath(folderDraft)
+                                    isEditingFolder = false
+                                },
+                                enabled = folderDraft.isNotBlank() && !syncStatus.isSyncing,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("save_folder_path_button"),
+                            ) {
+                                Text("Сохранить")
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderOpen,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = syncStatus.sharedFolderPath,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(
+                                onClick = { isEditingFolder = true },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("edit_folder_path_button"),
+                            ) {
+                                Text("Изменить")
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FilledTonalButton(
+                        onClick = onSyncNow,
+                        enabled = !syncStatus.isSyncing,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("sync_now_button"),
+                    ) {
                         Icon(
-                            imageVector = Icons.Rounded.CloudDone,
+                            imageVector = Icons.Rounded.Sync,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (memberCount >= 2) {
-                                "Синхронизация активна (2 из 2)"
-                            } else {
-                                "Ждём второго партнёра (1 из 2)"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        )
+                        Text(if (syncStatus.isSyncing) "Синхронизация…" else "Синхронизировать")
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Spacer(modifier = Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -253,7 +415,7 @@ fun ProfileSwitcherSheet(
                                         type = "text/plain"
                                         putExtra(
                                             Intent.EXTRA_TEXT,
-                                            "Присоединяйся к нашему приложению «Лёва и Ульяша»! Наш код приглашения: $coupleId",
+                                            "Присоединяйся к нашему приложению «Лёва и Ульяша»! Наш код приглашения: $coupleId. Общая папка: ${syncStatus.sharedFolderPath}",
                                         )
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Поделиться кодом"))
@@ -319,6 +481,198 @@ fun ProfileSwitcherSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // GigaChat Free AI Key Card (stored encrypted in Android Keystore)
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (gigaChatConfigState.isConfigured) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.outline
+                    },
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (gigaChatConfigState.isVerifying) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = if (gigaChatConfigState.isConfigured) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Помощник ИИ · GigaChat",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = when {
+                                    gigaChatConfigState.isVerifying -> "Проверяем ключ в GigaChat…"
+                                    gigaChatConfigState.isConfigured -> "Ключ сохранён в Keystore — ИИ готов"
+                                    else -> "Бесплатный ключ (Сбер ID) в developers.sber.ru"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (!isEditingGigaChat) {
+                            TextButton(
+                                onClick = { isEditingGigaChat = true },
+                                enabled = !gigaChatConfigState.isVerifying,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("edit_gigachat_key_button"),
+                            ) {
+                                Text(if (gigaChatConfigState.isConfigured) "Изменить" else "Настроить")
+                            }
+                        }
+                    }
+
+                    if (!gigaChatConfigState.statusMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = gigaChatConfigState.statusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (gigaChatConfigState.isError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.secondary
+                            },
+                        )
+                    }
+
+                    if (isEditingGigaChat) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Вставьте Authorization Key (Base64) для личного доступа GIGACHAT_API_PERS. Ключ хранится только на этом телефоне.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = gigaChatKeyDraft,
+                            onValueChange = { gigaChatKeyDraft = it },
+                            label = { Text("Authorization Key (Base64)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Key,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { showGigaChatKey = !showGigaChatKey },
+                                    modifier = Modifier.testTag("toggle_gigachat_key_visibility"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (showGigaChatKey) {
+                                            Icons.Rounded.VisibilityOff
+                                        } else {
+                                            Icons.Rounded.Visibility
+                                        },
+                                        contentDescription = if (showGigaChatKey) "Скрыть ключ" else "Показать ключ",
+                                    )
+                                }
+                            },
+                            visualTransformation = if (showGigaChatKey) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("gigachat_key_input"),
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (gigaChatConfigState.isConfigured) {
+                                TextButton(
+                                    onClick = {
+                                        onClearGigaChatKey()
+                                        gigaChatKeyDraft = ""
+                                        isEditingGigaChat = false
+                                    },
+                                    enabled = !gigaChatConfigState.isVerifying,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("clear_gigachat_key_button"),
+                                ) {
+                                    Text(
+                                        text = "Удалить",
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(1.dp))
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        gigaChatKeyDraft = ""
+                                        isEditingGigaChat = false
+                                    },
+                                    enabled = !gigaChatConfigState.isVerifying,
+                                    modifier = Modifier.height(48.dp),
+                                ) {
+                                    Text("Отмена")
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
+                                FilledTonalButton(
+                                    onClick = {
+                                        onSaveGigaChatKey(gigaChatKeyDraft)
+                                        gigaChatKeyDraft = ""
+                                        isEditingGigaChat = false
+                                    },
+                                    enabled = gigaChatKeyDraft.isNotBlank() && !gigaChatConfigState.isVerifying,
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("save_gigachat_key_button"),
+                                ) {
+                                    if (gigaChatConfigState.isVerifying) {
+                                        CircularProgressIndicator(
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text("Проверить")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
             OutlinedButton(
                 onClick = {
@@ -332,12 +686,12 @@ fun ProfileSwitcherSheet(
                     .testTag("sign_out_button"),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Logout,
+                    imageVector = Icons.AutoMirrored.Rounded.Logout,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Выйти из Google-аккаунта")
+                Text("Выйти из Яндекс ID")
             }
         }
     }

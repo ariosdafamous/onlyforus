@@ -9,6 +9,8 @@ import com.example.data.IdeaCategory
 import com.example.data.MoodType
 import com.example.data.NoteCategory
 import com.example.data.Partner
+import com.example.data.friendlyNetworkError
+import com.example.data.gigachat.GigaChatKeyStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -32,10 +34,18 @@ sealed interface AiIdeasUiState {
     data class Error(val message: String) : AiIdeasUiState
 }
 
+data class GigaChatConfigUiState(
+    val isConfigured: Boolean = false,
+    val isVerifying: Boolean = false,
+    val statusMessage: String? = null,
+    val isError: Boolean = false,
+)
+
 private const val TAG = "CoupleAiViewModel"
 
 class CoupleAiViewModel(
     private val aiRepository: CoupleAiRepository = CoupleAiRepository(),
+    private val gigaChatKeyStore: GigaChatKeyStore? = null,
 ) : ViewModel() {
 
     private val _noteDraftState = MutableStateFlow<AiTextUiState>(AiTextUiState.Idle)
@@ -47,10 +57,62 @@ class CoupleAiViewModel(
     private val _ideasState = MutableStateFlow<AiIdeasUiState>(AiIdeasUiState.Idle)
     val ideasState: StateFlow<AiIdeasUiState> = _ideasState.asStateFlow()
 
+    private val _gigaChatConfigState = MutableStateFlow(
+        GigaChatConfigUiState(isConfigured = gigaChatKeyStore?.getAuthKey() != null),
+    )
+    val gigaChatConfigState: StateFlow<GigaChatConfigUiState> = _gigaChatConfigState.asStateFlow()
+
     private var noteJob: Job? = null
     private var questionJob: Job? = null
     private var ideasJob: Job? = null
+    private var verifyKeyJob: Job? = null
     private var lastQuestion: String? = null
+
+    fun saveGigaChatKey(rawKey: String) {
+        val store = gigaChatKeyStore ?: return
+        verifyKeyJob?.cancel()
+        verifyKeyJob = viewModelScope.launch {
+            _gigaChatConfigState.value = _gigaChatConfigState.value.copy(
+                isVerifying = true,
+                statusMessage = null,
+                isError = false,
+            )
+            val result = aiRepository.verifyAuthKey(rawKey)
+            result.onSuccess {
+                store.saveAuthKey(rawKey)
+                _gigaChatConfigState.value = GigaChatConfigUiState(
+                    isConfigured = true,
+                    isVerifying = false,
+                    statusMessage = "GigaChat подключён и ключ сохранён в Keystore.",
+                    isError = false,
+                )
+            }.onFailure { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "GigaChat key verification failed", error)
+                _gigaChatConfigState.value = _gigaChatConfigState.value.copy(
+                    isVerifying = false,
+                    statusMessage = friendlyNetworkError(error),
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun clearGigaChatKey() {
+        verifyKeyJob?.cancel()
+        gigaChatKeyStore?.clearAuthKey()
+        aiRepository.clearCachedToken()
+        _gigaChatConfigState.value = GigaChatConfigUiState(
+            isConfigured = false,
+            isVerifying = false,
+            statusMessage = "Ключ GigaChat удалён с устройства.",
+            isError = false,
+        )
+    }
+
+    fun dismissGigaChatMessage() {
+        _gigaChatConfigState.value = _gigaChatConfigState.value.copy(statusMessage = null, isError = false)
+    }
 
     fun draftLoveNote(
         author: Partner,

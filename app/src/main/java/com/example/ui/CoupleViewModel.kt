@@ -4,7 +4,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.CoupleFirestoreRepository
+import com.example.data.CoupleRepository
 import com.example.data.CoupleSpaceDoc
 import com.example.data.DateIdeaDoc
 import com.example.data.DateUtils
@@ -16,7 +16,8 @@ import com.example.data.NoteCategory
 import com.example.data.NotePaperTint
 import com.example.data.Partner
 import com.example.data.SpecialDateDoc
-import com.google.firebase.firestore.FirebaseFirestoreException
+import com.example.data.SyncStatus
+import com.example.data.friendlyNetworkError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -118,7 +120,7 @@ private data class SetupBusyState(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoupleViewModel(
-    private val repository: CoupleFirestoreRepository,
+    private val repository: CoupleRepository,
     private val currentUserId: String,
 ) : ViewModel() {
 
@@ -127,7 +129,10 @@ class CoupleViewModel(
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
-    private var lastSyncedSignature: String? = null
+    val defaultFolderPath: String
+        get() = repository.sessionStore.getSharedFolderPath()
+
+    private var initialSyncStartedForCoupleId: String? = null
 
     val screenState: StateFlow<CoupleScreenState> = repository.observeUserProfile(currentUserId)
         .flatMapLatest { userProfile ->
@@ -139,12 +144,12 @@ class CoupleViewModel(
             } else {
                 val activePartner = Partner.fromStored(userProfile.role)
                 combine(
-                    repository.observeCoupleSpace(coupleId, currentUserId),
-                    repository.observeNotes(coupleId, currentUserId),
-                    repository.observeIdeas(coupleId, currentUserId),
-                    repository.observeSpecialDates(coupleId, currentUserId),
-                    repository.observeMemories(coupleId, currentUserId),
-                ) { coupleDoc, notes, ideas, dates, memories ->
+                    repository.observeCoupleSpace(coupleId),
+                    repository.observeNotes(coupleId),
+                    repository.observeIdeas(coupleId),
+                    repository.observeSpecialDates(coupleId),
+                    repository.observeMemories(coupleId),
+                ) { coupleDoc, notes, ideas, dates, memoryEntities ->
                     val safeCouple = coupleDoc ?: CoupleSpaceDoc(id = coupleId, memberUids = listOf(currentUserId))
                     val sortedDates = dates.map { doc ->
                         val days = DateUtils.daysUntilEvent(doc.epochDay, doc.repeatsYearly)
@@ -162,8 +167,8 @@ class CoupleViewModel(
                         compareBy<SpecialDateUi> { if (it.daysUntil < 0) 1 else 0 }
                             .thenBy { if (it.daysUntil >= 0) it.daysUntil else -it.daysUntil },
                     )
-                    val memoriesUi = memories.map { doc ->
-                        MemoryUi(doc = doc, localPhotoPath = repository.getLocalPhotoPath(doc.id))
+                    val memoriesUi = memoryEntities.map { entity ->
+                        MemoryUi(doc = entity.toDoc(), localPhotoPath = entity.localPhotoPath)
                     }
                     CoupleUiState(
                         coupleId = coupleId,
@@ -177,25 +182,9 @@ class CoupleViewModel(
                         memories = memoriesUi,
                     )
                 }.onEach { ui ->
-                    if (ui.memberUids.size == 2) {
-                        val needsBackfill = ui.notes.any { it.memberUids.size < 2 } ||
-                            ui.ideas.any { it.memberUids.size < 2 } ||
-                            ui.specialDates.any { it.doc.memberUids.size < 2 } ||
-                            ui.memories.any { it.doc.memberUids.size < 2 }
-                        val sig = "${ui.coupleId}:${ui.memberUids.sorted().joinToString(",")}:${ui.notes.size}:${ui.ideas.size}:${ui.specialDates.size}:${ui.memories.size}"
-                        if (needsBackfill && sig != lastSyncedSignature) {
-                            lastSyncedSignature = sig
-                            viewModelScope.launch {
-                                repository.backfillPartnerMembership(
-                                    coupleId = ui.coupleId,
-                                    targetMemberUids = ui.memberUids,
-                                    notes = ui.notes,
-                                    ideas = ui.ideas,
-                                    dates = ui.specialDates.map { it.doc },
-                                    memories = ui.memories.map { it.doc },
-                                )
-                            }
-                        }
+                    if (initialSyncStartedForCoupleId != ui.coupleId) {
+                        initialSyncStartedForCoupleId = ui.coupleId
+                        triggerBackgroundSync(ui.coupleId)
                     }
                 }.combine(filters) { base, f ->
                     CoupleScreenState.Ready(
@@ -210,13 +199,9 @@ class CoupleViewModel(
             }
         }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing couple space", rootError)
-            emit(CoupleScreenState.Error(rootError.message ?: "Не удалось загрузить данные"))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing couple space", error)
+            emit(CoupleScreenState.Error(error.message ?: "Не удалось загрузить данные"))
         }
         .stateIn(
             scope = viewModelScope,
@@ -224,18 +209,73 @@ class CoupleViewModel(
             initialValue = CoupleScreenState.Loading,
         )
 
+    val syncStatus: StateFlow<SyncStatus> = repository.observeUserProfile(currentUserId)
+        .map { it?.coupleId?.takeIf { id -> id.isNotBlank() } }
+        .flatMapLatest { coupleId ->
+            if (coupleId == null) {
+                repository.syncStatus
+            } else {
+                combine(
+                    repository.syncStatus,
+                    repository.observePendingOpsCount(coupleId),
+                ) { status, pendingCount ->
+                    status.copy(pendingOpsCount = pendingCount)
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = repository.syncStatus.value,
+        )
+
     private val currentReady: CoupleUiState?
         get() = (screenState.value as? CoupleScreenState.Ready)?.data
 
+    // --- Sync ---
+
+    private fun triggerBackgroundSync(coupleId: String) {
+        viewModelScope.launch {
+            repository.syncNow(coupleId).onFailure { error ->
+                if (error is CancellationException) throw error
+                Log.w(TAG, "Background sync deferred: ${error.message}")
+            }
+        }
+    }
+
+    fun syncNow() {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.syncNow(ready.coupleId)
+                .onSuccess { _toastEvents.tryEmit("Синхронизация с Яндекс Диском завершена") }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _toastEvents.tryEmit(friendlyNetworkError(error))
+                }
+        }
+    }
+
+    fun updateSharedFolderPath(folderPath: String) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.updateSharedFolderPath(ready.coupleId, folderPath)
+                .onSuccess { _toastEvents.tryEmit("Папка Яндекс Диска подключена и синхронизирована") }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _toastEvents.tryEmit(friendlyNetworkError(error))
+                }
+        }
+    }
+
     // --- Onboarding ---
 
-    fun createCoupleSpace(role: Partner) {
+    fun createCoupleSpace(role: Partner, folderPath: String) {
         viewModelScope.launch {
             setupState.value = SetupBusyState(isBusy = true, errorMessage = null)
-            val result = repository.createCoupleSpace(role)
+            val result = repository.createCoupleSpace(role, folderPath)
             if (result.isSuccess) {
                 setupState.value = SetupBusyState()
-                _toastEvents.tryEmit("Пространство создано! Поделитесь кодом с партнёром")
+                _toastEvents.tryEmit("Пространство создано! Отправьте приглашение на папку и код партнёру")
             } else {
                 setupState.value = SetupBusyState(
                     isBusy = false,
@@ -245,17 +285,18 @@ class CoupleViewModel(
         }
     }
 
-    fun joinCoupleSpace(code: String, role: Partner) {
+    fun joinCoupleSpace(code: String, role: Partner, folderPath: String) {
         viewModelScope.launch {
             setupState.value = SetupBusyState(isBusy = true, errorMessage = null)
-            val result = repository.joinCoupleSpace(code, role)
+            val result = repository.joinCoupleSpace(code, role, folderPath)
             if (result.isSuccess) {
                 setupState.value = SetupBusyState()
                 _toastEvents.tryEmit("Вы успешно подключились к паре!")
             } else {
                 setupState.value = SetupBusyState(
                     isBusy = false,
-                    errorMessage = "Не удалось подключиться. Проверьте код приглашения и попробуйте ещё раз.",
+                    errorMessage = result.exceptionOrNull()?.localizedMessage
+                        ?: "Не удалось подключиться. Проверьте код и общую папку на Яндекс Диске.",
                 )
             }
         }
@@ -279,7 +320,10 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.setStartDate(ready.coupleId, epochDay)
-                .onSuccess { _toastEvents.tryEmit("Дата начала сохранена") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Дата начала сохранена")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось сохранить дату") }
         }
     }
@@ -288,7 +332,10 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.updateMood(ready.coupleId, partner, mood, status)
-                .onSuccess { _toastEvents.tryEmit("Настроение обновлено") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Настроение обновлено")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось обновить настроение") }
         }
     }
@@ -301,6 +348,7 @@ class CoupleViewModel(
                 .onSuccess {
                     val message = if (sender == Partner.LYOVA) "Лёва обнял Ульяшу" else "Ульяша обняла Лёву"
                     _toastEvents.tryEmit(message)
+                    triggerBackgroundSync(ready.coupleId)
                 }
                 .onFailure { _toastEvents.tryEmit("Не удалось отправить объятие") }
         }
@@ -322,7 +370,10 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.addNote(ready.coupleId, ready.memberUids, ready.activePartner, title, body, category, tint)
-                .onSuccess { _toastEvents.tryEmit("Записка сохранена") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Записка сохранена")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось сохранить записку") }
         }
     }
@@ -331,6 +382,7 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.toggleNoteFavorite(ready.coupleId, note)
+                .onSuccess { triggerBackgroundSync(ready.coupleId) }
                 .onFailure { _toastEvents.tryEmit("Не удалось обновить записку") }
         }
     }
@@ -339,7 +391,10 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.deleteNote(ready.coupleId, noteId)
-                .onSuccess { _toastEvents.tryEmit("Записка удалена") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Записка удалена")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось удалить записку") }
         }
     }
@@ -348,7 +403,10 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.addIdea(ready.coupleId, ready.memberUids, ready.activePartner, title, details, category)
-                .onSuccess { _toastEvents.tryEmit("Идея добавлена") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Идея добавлена")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось добавить идею") }
         }
     }
@@ -357,6 +415,7 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.toggleIdeaDone(ready.coupleId, idea)
+                .onSuccess { triggerBackgroundSync(ready.coupleId) }
                 .onFailure { _toastEvents.tryEmit("Не удалось обновить идею") }
         }
     }
@@ -365,6 +424,7 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.toggleIdeaFavorite(ready.coupleId, idea)
+                .onSuccess { triggerBackgroundSync(ready.coupleId) }
                 .onFailure { _toastEvents.tryEmit("Не удалось обновить идею") }
         }
     }
@@ -376,7 +436,10 @@ class CoupleViewModel(
                 filters.value = filters.value.copy(spotlightIdeaId = null)
             }
             repository.deleteIdea(ready.coupleId, ideaId)
-                .onSuccess { _toastEvents.tryEmit("Идея удалена") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Идея удалена")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось удалить идею") }
         }
     }
@@ -385,7 +448,10 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.addStarterIdeasPack(ready.coupleId, ready.memberUids, ready.activePartner)
-                .onSuccess { _toastEvents.tryEmit("Готовые идеи добавлены") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Готовые идеи добавлены")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось добавить идеи") }
         }
     }
@@ -409,7 +475,10 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.addSpecialDate(ready.coupleId, ready.memberUids, title, epochDay, repeatsYearly, iconKey)
-                .onSuccess { _toastEvents.tryEmit("Дата сохранена") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Дата сохранена")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось сохранить дату") }
         }
     }
@@ -418,7 +487,10 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.deleteSpecialDate(ready.coupleId, dateId)
-                .onSuccess { _toastEvents.tryEmit("Дата удалена") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Дата удалена")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось удалить дату") }
         }
     }
@@ -427,7 +499,10 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.addMemory(ready.coupleId, ready.memberUids, ready.activePartner, title, story, epochDay, photoUri)
-                .onSuccess { _toastEvents.tryEmit("Воспоминание сохранено") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Воспоминание сохранено")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось сохранить воспоминание") }
         }
     }
@@ -436,7 +511,10 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.deleteMemory(ready.coupleId, memoryId)
-                .onSuccess { _toastEvents.tryEmit("Воспоминание удалено") }
+                .onSuccess {
+                    _toastEvents.tryEmit("Воспоминание удалено")
+                    triggerBackgroundSync(ready.coupleId)
+                }
                 .onFailure { _toastEvents.tryEmit("Не удалось удалить воспоминание") }
         }
     }

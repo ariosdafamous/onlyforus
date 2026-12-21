@@ -621,7 +621,7 @@ fun HomeScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(modifier = Modifier.height(14.dp))
-                            val noteTime = note.createdAt?.toDate()?.time ?: 0L
+                            val noteTime = note.createdAt
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 PartnerAvatar(partner = author, size = 26.dp)
                                 Spacer(modifier = Modifier.width(8.dp))

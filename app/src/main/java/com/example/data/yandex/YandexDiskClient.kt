@@ -1,0 +1,245 @@
+package com.example.data.yandex
+
+import com.example.data.SyncApiException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+
+data class DiskResourceItem(
+    val name: String,
+    val path: String,
+    val type: String,
+    val modified: String,
+)
+
+class YandexDiskClient(
+    private val tokenProvider: () -> String?,
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(35, TimeUnit.SECONDS)
+        .build(),
+) {
+    private fun requireToken(): String =
+        tokenProvider()?.takeIf { it.isNotBlank() }
+            ?: throw SyncApiException(401, "Не выполнен вход через Яндекс ID")
+
+    private fun apiUrl(pathSegment: String, params: Map<String, String> = emptyMap()): HttpUrl {
+        val builder = "https://cloud-api.yandex.net/v1/disk/$pathSegment"
+            .toHttpUrlOrNull()!!
+            .newBuilder()
+        params.forEach { (k, v) -> builder.addQueryParameter(k, v) }
+        return builder.build()
+    }
+
+    private fun validateYandexHref(rawHref: String): HttpUrl {
+        val parsed = rawHref.toHttpUrlOrNull()
+            ?: throw SyncApiException(502, "Некорректная ссылка загрузки от Яндекс Диска")
+        val host = parsed.host.lowercase()
+        val allowed = parsed.scheme == "https" && (
+            host.endsWith(".yandex.net") ||
+                host.endsWith(".yandex.ru") ||
+                host.endsWith(".yandex.com")
+            )
+        if (!allowed) {
+            throw SyncApiException(502, "Недоверенный домен ссылки Яндекс Диска")
+        }
+        return parsed
+    }
+
+    private fun parseError(code: Int, rawBody: String): SyncApiException {
+        val json = runCatching { JSONObject(rawBody) }.getOrNull()
+        val errorCode = json?.optString("error")?.takeIf { it.isNotBlank() }
+        val message = json?.optString("message")?.takeIf { it.isNotBlank() }
+            ?: "Ошибка Яндекс Диска ($code)"
+        return SyncApiException(httpCode = code, message = message, errorCode = errorCode)
+    }
+
+    suspend fun folderExists(remotePath: String): Boolean = withContext(Dispatchers.IO) {
+        val token = requireToken()
+        val request = Request.Builder()
+            .url(apiUrl("resources", mapOf("path" to remotePath, "limit" to "0")))
+            .header("Authorization", "OAuth $token")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            when {
+                response.isSuccessful -> true
+                response.code == 404 -> false
+                else -> throw parseError(response.code, response.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun ensureFolder(remotePath: String) = withContext(Dispatchers.IO) {
+        val token = requireToken()
+        val request = Request.Builder()
+            .url(apiUrl("resources", mapOf("path" to remotePath)))
+            .header("Authorization", "OAuth $token")
+            .header("Accept", "application/json")
+            .put("".toRequestBody(null))
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful && response.code != 409) {
+                throw parseError(response.code, response.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun listFiles(folderPath: String): List<DiskResourceItem> = withContext(Dispatchers.IO) {
+        val token = requireToken()
+        val result = mutableListOf<DiskResourceItem>()
+        var offset = 0
+        val pageSize = 200
+        while (true) {
+            val request = Request.Builder()
+                .url(
+                    apiUrl(
+                        "resources",
+                        mapOf(
+                            "path" to folderPath,
+                            "limit" to pageSize.toString(),
+                            "offset" to offset.toString(),
+                            "fields" to "_embedded.items.name,_embedded.items.path,_embedded.items.type,_embedded.items.modified,_embedded.total",
+                        ),
+                    ),
+                )
+                .header("Authorization", "OAuth $token")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+
+            val (itemsCount, total) = httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.code == 404) return@withContext emptyList()
+                if (!response.isSuccessful) throw parseError(response.code, body)
+                val embedded = JSONObject(body).optJSONObject("_embedded") ?: return@withContext emptyList()
+                val items = embedded.optJSONArray("items") ?: return@withContext emptyList()
+                for (i in 0 until items.length()) {
+                    val obj = items.getJSONObject(i)
+                    result.add(
+                        DiskResourceItem(
+                            name = obj.optString("name"),
+                            path = obj.optString("path"),
+                            type = obj.optString("type"),
+                            modified = obj.optString("modified"),
+                        ),
+                    )
+                }
+                items.length() to embedded.optInt("total", result.size)
+            }
+            offset += itemsCount
+            if (itemsCount == 0 || offset >= total) break
+        }
+        result
+    }
+
+    suspend fun uploadText(remotePath: String, content: String) = withContext(Dispatchers.IO) {
+        val href = getUploadHref(remotePath, overwrite = true)
+        val body = content.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder().url(href).put(body).build()
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw parseError(response.code, response.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun uploadFile(
+        remotePath: String,
+        localFile: File,
+        mimeType: String = "image/jpeg",
+    ) = withContext(Dispatchers.IO) {
+        val href = getUploadHref(remotePath, overwrite = true)
+        val request = Request.Builder()
+            .url(href)
+            .put(localFile.asRequestBody(mimeType.toMediaType()))
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw parseError(response.code, response.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun downloadText(remotePath: String): String? = withContext(Dispatchers.IO) {
+        val href = getDownloadHrefOrNull(remotePath) ?: return@withContext null
+        val request = Request.Builder().url(href).get().build()
+        httpClient.newCall(request).execute().use { response ->
+            if (response.code == 404) return@withContext null
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw parseError(response.code, body)
+            body
+        }
+    }
+
+    suspend fun downloadFile(remotePath: String, destFile: File): Boolean = withContext(Dispatchers.IO) {
+        val href = getDownloadHrefOrNull(remotePath) ?: return@withContext false
+        destFile.parentFile?.mkdirs()
+        val tempFile = File(destFile.parentFile, "${destFile.name}.tmp")
+        val request = Request.Builder().url(href).get().build()
+        httpClient.newCall(request).execute().use { response ->
+            if (response.code == 404) return@withContext false
+            if (!response.isSuccessful) {
+                throw parseError(response.code, response.body?.string().orEmpty())
+            }
+            val stream = response.body?.byteStream() ?: return@withContext false
+            stream.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (destFile.exists()) destFile.delete()
+            tempFile.renameTo(destFile)
+        }
+    }
+
+    private fun getUploadHref(remotePath: String, overwrite: Boolean): HttpUrl {
+        val token = requireToken()
+        val request = Request.Builder()
+            .url(
+                apiUrl(
+                    "resources/upload",
+                    mapOf("path" to remotePath, "overwrite" to overwrite.toString()),
+                ),
+            )
+            .header("Authorization", "OAuth $token")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return httpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw parseError(response.code, body)
+            val href = JSONObject(body).optString("href")
+            validateYandexHref(href)
+        }
+    }
+
+    private fun getDownloadHrefOrNull(remotePath: String): HttpUrl? {
+        val token = requireToken()
+        val request = Request.Builder()
+            .url(apiUrl("resources/download", mapOf("path" to remotePath)))
+            .header("Authorization", "OAuth $token")
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return httpClient.newCall(request).execute().use { response ->
+            if (response.code == 404) return null
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw parseError(response.code, body)
+            val href = JSONObject(body).optString("href")
+            validateYandexHref(href)
+        }
+    }
+}
