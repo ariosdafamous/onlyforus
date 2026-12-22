@@ -207,7 +207,7 @@ fun CoupleApp(
                     sessionStore = sessionStore,
                     themeStyle = themeStyle,
                     onThemeStyleChange = onThemeStyleChange,
-                    onSignOut = onSignOut,
+                    onSignOut = cancelAndSignOut,
                 )
             }
         }
