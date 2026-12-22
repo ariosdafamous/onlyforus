@@ -31,7 +31,7 @@ jobs:
       - name: Read app version
         id: app_version
         run: |
-          VERSION_NAME=$(grep -m1 -E 'versionName[[:space:]]*=' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\\1/')
+          VERSION_NAME=$(grep -m1 -E 'versionName[[:space:]]*=' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
           if [ -z "$VERSION_NAME" ]; then
             echo "Could not read versionName from app/build.gradle.kts"
             exit 1
@@ -52,13 +52,13 @@ jobs:
             exit 1
           fi
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \\
-            "platforms;android-37.0" \\
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
+            "platforms;android-37.0" \
             "build-tools;37.0.0"
 
       - name: Fix Android 37 platform path
         run: |
-          if [ -d "$ANDROID_HOME/platforms/android-37.0" ] && \\
+          if [ -d "$ANDROID_HOME/platforms/android-37.0" ] && \
              [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
             ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
           fi
@@ -79,25 +79,26 @@ jobs:
             echo "Missing GitHub Actions Repository secrets:$MISSING"
             exit 1
           fi
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \\n\\r' | base64 --decode > "$GITHUB_WORKSPACE/onlyforus-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \n\r' | base64 --decode > "$GITHUB_WORKSPACE/onlyforus-release.jks"
           SIZE=$(wc -c < "$GITHUB_WORKSPACE/onlyforus-release.jks")
           echo "Decoded keystore size: $SIZE bytes"
 
-          CLEAN_STORE_PASS=$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\\r\\n')
-          CLEAN_KEY_PASS=$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\\r\\n')
-          CLEAN_ALIAS=$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d ' \\r\\n')
+          CLEAN_STORE_PASS=$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r\n')
+          CLEAN_KEY_PASS=$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')
+          CLEAN_ALIAS=$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d ' \r\n')
 
           [ "$CLEAN_STORE_PASS" != "$ANDROID_KEYSTORE_PASSWORD" ] && echo "WARN: ANDROID_KEYSTORE_PASSWORD had CR/LF newline (stripped)."
           [ "$CLEAN_KEY_PASS" != "$ANDROID_KEY_PASSWORD" ] && echo "WARN: ANDROID_KEY_PASSWORD had CR/LF newline (stripped)."
           [ "$CLEAN_ALIAS" != "$ANDROID_KEY_ALIAS" ] && echo "WARN: ANDROID_KEY_ALIAS had spaces/newlines (stripped)."
-          case "$CLEAN_STORE_PASS" in \\"*\\"|\\'*\\') echo "WARN: ANDROID_KEYSTORE_PASSWORD starts and ends with quotes." ;; esac
-          case "$CLEAN_KEY_PASS" in \\"*\\"|\\'*\\') echo "WARN: ANDROID_KEY_PASSWORD starts and ends with quotes." ;; esac
+          case "$CLEAN_STORE_PASS" in \"*\"|\'*\') echo "WARN: ANDROID_KEYSTORE_PASSWORD starts and ends with quotes." ;; esac
+          case "$CLEAN_KEY_PASS" in \"*\"|\'*\') echo "WARN: ANDROID_KEY_PASSWORD starts and ends with quotes." ;; esac
           echo "Lengths -> store_pass=${#CLEAN_STORE_PASS}, key_pass=${#CLEAN_KEY_PASS}, alias=${#CLEAN_ALIAS}"
 
           export CLEAN_STORE_PASS CLEAN_KEY_PASS CLEAN_ALIAS
           echo "::add-mask::$CLEAN_STORE_PASS"
           echo "::add-mask::$CLEAN_KEY_PASS"
 
+          # 1. Check store password
           if ! keytool -list -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -storepass:env CLEAN_STORE_PASS >/dev/null 2>&1; then
             echo "FAIL [1/3]: STORE_PASSWORD cannot open onlyforus-release.jks."
             echo "Fix: Re-copy exact password that worked in 'keytool -list' on Windows into GitHub secret ANDROID_KEYSTORE_PASSWORD."
@@ -105,6 +106,7 @@ jobs:
           fi
           echo "OK [1/3]: STORE_PASSWORD opens keystore."
 
+          # 2. Check alias
           if ! keytool -list -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -storepass:env CLEAN_STORE_PASS -alias "$CLEAN_ALIAS" >/dev/null 2>&1; then
             echo "FAIL [2/3]: Alias '$CLEAN_ALIAS' not found. Available aliases in keystore:"
             keytool -list -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -storepass:env CLEAN_STORE_PASS | grep "PrivateKeyEntry" || true
@@ -112,6 +114,7 @@ jobs:
           fi
           echo "OK [2/3]: Alias '$CLEAN_ALIAS' exists."
 
+          # 3. Check private key password (does NOT modify keystore)
           if ! keytool -certreq -keystore "$GITHUB_WORKSPACE/onlyforus-release.jks" -alias "$CLEAN_ALIAS" -storepass:env CLEAN_STORE_PASS -keypass:env CLEAN_KEY_PASS -file /tmp/preflight.csr >/dev/null 2>&1; then
             rm -f /tmp/preflight.csr
             echo "FAIL [3/3]: KEY_PASSWORD cannot unlock private key for alias '$CLEAN_ALIAS'."
@@ -138,17 +141,17 @@ jobs:
 
       - name: Remove legacy Firebase files from workspace
         run: |
-          rm -f \\
-            app/src/main/java/com/example/AppCheckInit.kt \\
-            app/src/main/java/com/example/data/CoupleFirestoreRepository.kt \\
-            app/src/main/java/com/example/data/FirestoreModels.kt \\
-            app/src/main/java/com/example/data/FirestoreErrorHandler.kt \\
-            app/google-services.json \\
-            app/ai_studio_code.json \\
-            app/src/main/res/values/firebase_applet_config.xml \\
-            firebase.json \\
-            firebase-blueprint.json \\
-            firestore.rules \\
+          rm -f \
+            app/src/main/java/com/example/AppCheckInit.kt \
+            app/src/main/java/com/example/data/CoupleFirestoreRepository.kt \
+            app/src/main/java/com/example/data/FirestoreModels.kt \
+            app/src/main/java/com/example/data/FirestoreErrorHandler.kt \
+            app/google-services.json \
+            app/ai_studio_code.json \
+            app/src/main/res/values/firebase_applet_config.xml \
+            firebase.json \
+            firebase-blueprint.json \
+            firestore.rules \
             firestore.test.js
           rm -rf cloud-function
 
