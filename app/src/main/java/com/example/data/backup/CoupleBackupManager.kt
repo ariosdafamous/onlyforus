@@ -11,7 +11,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -55,26 +54,33 @@ class CoupleBackupManager(
                     db.query("SELECT * FROM `$table`").use { cursor ->
                         val names = cursor.columnNames
                         names.forEach(columns::put)
-                        val pathIndex = if (table == "memories") cursor.getColumnIndex("localPhotoPath") else -1
-                        val idIndex = if (table == "memories") cursor.getColumnIndex("id") else -1
-                        val remoteNameIndex = if (table == "memories") cursor.getColumnIndex("photoRemoteName") else -1
+                        val pathColumn = when (table) {
+                            "memories" -> "localPhotoPath"
+                            "pending_sync_ops" -> "photoLocalPath"
+                            else -> null
+                        }
+                        val pathIndex = pathColumn?.let(cursor::getColumnIndex) ?: -1
+                        val remoteNameIndex = when (table) {
+                            "memories", "pending_sync_ops" -> cursor.getColumnIndex("photoRemoteName")
+                            else -> -1
+                        }
 
                         while (cursor.moveToNext()) {
                             val row = JSONArray()
                             for (index in names.indices) {
                                 if (index == pathIndex) {
                                     val path = if (cursor.isNull(index)) null else cursor.getString(index)
-                                    val memoryId = if (idIndex >= 0) cursor.getString(idIndex) else ""
                                     val remoteName = if (remoteNameIndex >= 0 && !cursor.isNull(remoteNameIndex)) {
                                         cursor.getString(remoteNameIndex)
                                     } else {
-                                        ""
+                                        null
+                                    }
+                                    val safeName = remoteName?.takeIf {
+                                        it.matches(Regex("[A-Za-z0-9._-]{4,120}"))
                                     }
                                     val file = path?.let(::File)
-                                    if (!memoryId.isNullOrBlank() && file?.isFile == true) {
-                                        val safeId = memoryId.replace(Regex("[^A-Za-z0-9_-]"), "_").take(100)
-                                        val safeName = "media/$safeId.bin"
-                                        mediaFiles[safeName] = file
+                                    if (safeName != null && file?.isFile == true) {
+                                        mediaFiles["media/$safeName"] = file
                                     }
                                     row.put(JSONObject.NULL)
                                 } else {
@@ -143,14 +149,14 @@ class CoupleBackupManager(
                                 dataBytes = readBounded(zip, MAX_DATA_BYTES)
                             }
                             entry.name.startsWith("media/") && entry.name.endsWith(".bin") -> {
-                                val id = entry.name.removePrefix("media/").removeSuffix(".bin")
-                                require(id.matches(Regex("[A-Za-z0-9_-]{1,100}"))) { "Недопустимое имя файла в архиве" }
+                                val remoteName = entry.name.removePrefix("media/")
+                                require(remoteName.matches(Regex("[A-Za-z0-9._-]{4,120}"))) { "Недопустимое имя файла в архиве" }
                                 val bytes = readBounded(zip, MAX_MEDIA_FILE_BYTES)
                                 totalMediaBytes += bytes.size
                                 require(totalMediaBytes <= MAX_TOTAL_MEDIA_BYTES) { "Архив с фотографиями слишком большой" }
-                                val staged = File(stagingDir, "$id.bin")
+                                val staged = File(stagingDir, "${stagedMedia.size}.bin")
                                 staged.writeBytes(bytes)
-                                stagedMedia[id] = staged
+                                stagedMedia[remoteName] = staged
                             }
                         }
                         zip.closeEntry()
@@ -162,6 +168,7 @@ class CoupleBackupManager(
             val payload = dataBytes ?: error("В архиве отсутствует data.json")
             require(backupManifest.optInt("formatVersion") == FORMAT_VERSION) { "Неподдерживаемый формат резервной копии" }
             require(backupManifest.optString("dataSha256") == sha256(payload)) { "Контрольная сумма не совпадает. Архив повреждён." }
+            require(backupManifest.optInt("mediaCount", -1) == stagedMedia.size) { "Не все фотографии резервной копии найдены в архиве." }
 
             val data = JSONObject(payload.toString(Charsets.UTF_8))
             val tables = data.optJSONObject("tables") ?: error("В архиве нет таблиц приложения")
@@ -175,10 +182,10 @@ class CoupleBackupManager(
 
             val memoryDir = File(context.filesDir, "memories").apply { mkdirs() }
             val restoredMediaPaths = linkedMapOf<String, String>()
-            stagedMedia.forEach { (memoryId, staged) ->
-                val destination = File(memoryDir, "${memoryId}_restored.bin")
+            stagedMedia.forEach { (remoteName, staged) ->
+                val destination = File(memoryDir, remoteName)
                 staged.copyTo(destination, overwrite = true)
-                restoredMediaPaths[memoryId] = destination.absolutePath
+                restoredMediaPaths[remoteName] = destination.absolutePath
             }
 
             db.beginTransaction()
@@ -206,8 +213,9 @@ class CoupleBackupManager(
                     }
                 }
 
-                restoredMediaPaths.forEach { (memoryId, path) ->
-                    db.execSQL("UPDATE memories SET localPhotoPath = ? WHERE id = ?", arrayOf(path, memoryId))
+                restoredMediaPaths.forEach { (remoteName, path) ->
+                    db.execSQL("UPDATE memories SET localPhotoPath = ? WHERE photoRemoteName = ?", arrayOf(path, remoteName))
+                    db.execSQL("UPDATE pending_sync_ops SET photoLocalPath = ? WHERE photoRemoteName = ?", arrayOf(path, remoteName))
                 }
                 db.setTransactionSuccessful()
             } finally {
