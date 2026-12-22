@@ -127,6 +127,10 @@ fun CoupleApp(
 ) {
     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val cancelAndSignOut = {
+        viewModel.cancelBackgroundSync()
+        onSignOut()
+    }
 
     when (val state = screenState) {
         is CoupleScreenState.Loading -> {
@@ -155,7 +159,7 @@ fun CoupleApp(
                 errorMessage = state.errorMessage,
                 onCreateCouple = viewModel::createCoupleSpace,
                 onJoinCouple = viewModel::joinCoupleSpace,
-                onSignOut = onSignOut,
+                onSignOut = cancelAndSignOut,
             )
         }
 
@@ -182,7 +186,7 @@ fun CoupleApp(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                    Button(onClick = onSignOut) {
+                    Button(onClick = cancelAndSignOut) {
                         Text("Выйти и попробовать снова")
                     }
                 }
@@ -527,10 +531,7 @@ private fun CoupleReadyScaffold(
             onCodeCopied = {
                 viewModel.notifyCodeCopied()
             },
-            onSignOut = {
-                viewModel.cancelBackgroundSync()
-                onSignOut()
-            },
+            onSignOut = cancelAndSignOut,
             onDismiss = {
                 aiViewModel.dismissGigaChatMessage()
                 showProfileSheet = false
