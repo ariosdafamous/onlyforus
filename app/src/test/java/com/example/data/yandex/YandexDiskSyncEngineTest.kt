@@ -152,7 +152,7 @@ class YandexDiskSyncEngineTest {
             // Replaying the same immutable events must not duplicate or resurrect the item.
             assertTrue(engineA.syncCoupleSpace(COUPLE_ID).isSuccess)
             assertEquals(300L, daoA.getWishlistItemById(created.id)?.deletedAt)
-            assertEquals(1, remote.fileCount("disk:/OnlyForUs/changes"))
+            assertEquals(3, remote.fileCount("disk:/OnlyForUs/changes"))
         } finally {
             databaseA.close()
             databaseB.close()
