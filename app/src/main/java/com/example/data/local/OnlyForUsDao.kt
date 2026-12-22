@@ -30,6 +30,9 @@ interface OnlyForUsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCoupleSpace(entity: CoupleSpaceEntity)
 
+    @Query("UPDATE couple_spaces SET homePhotoLocalPath = :localPath WHERE id = :coupleId")
+    suspend fun updateHomePhotoLocalPath(coupleId: String, localPath: String?)
+
     @Transaction
     suspend fun applyRemoteHug(entity: CoupleSpaceEntity, event: ProcessedEventEntity) {
         upsertCoupleSpace(entity)
