@@ -1,5 +1,9 @@
 package com.example.ui
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -169,7 +173,35 @@ private data class SetupBusyState(
 class CoupleViewModel(
     private val repository: CoupleRepository,
     private val currentUserId: String,
+    private val appContext: Context,
 ) : ViewModel() {
+
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val coupleId = currentReady?.coupleId
+            if (hasInternet && !coupleId.isNullOrBlank()) {
+                triggerBackgroundSync(coupleId)
+            }
+        }
+    }
+
+    init {
+        runCatching {
+            connectivityManager.registerDefaultNetworkCallback(networkCallback)
+        }.onFailure { Log.w(TAG, "Could not register network callback", it) }
+    }
+
+    override fun onCleared() {
+        runCatching {
+            connectivityManager.unregisterNetworkCallback(networkCallback)
+        }
+        super.onCleared()
+    }
 
     private val filters = MutableStateFlow(FilterState())
     private val setupState = MutableStateFlow(SetupBusyState())
