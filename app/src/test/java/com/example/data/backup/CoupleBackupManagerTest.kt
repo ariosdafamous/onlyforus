@@ -23,6 +23,47 @@ import java.io.File
 class CoupleBackupManagerTest {
 
     @Test
+    fun invalidRestorePreservesExistingRoomRowsAndMedia() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(
+            context,
+            OnlyForUsDatabase::class.java,
+        ).allowMainThreadQueries().build()
+
+        try {
+            val dao = database.dao()
+            val now = System.currentTimeMillis()
+            dao.upsertUserProfile(
+                UserProfileEntity(
+                    userId = "existing-user",
+                    role = "ULYASHA",
+                    coupleId = "existing-couple",
+                    displayName = "Уляша",
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            val mediaDir = File(context.filesDir, "memories").apply { mkdirs() }
+            val existingMedia = File(mediaDir, "mem_existing.jpg").apply {
+                writeBytes(byteArrayOf(7, 7, 7))
+            }
+            val invalidArchive = File(context.cacheDir, "invalid-backup.zip").apply {
+                writeText("not a zip archive")
+            }
+
+            val result = CoupleBackupManager(context, database)
+                .restoreFrom(Uri.fromFile(invalidArchive))
+
+            assertTrue(result.isFailure)
+            assertNotNull(dao.getUserProfile("existing-user"))
+            assertTrue(existingMedia.isFile)
+            assertEquals(byteArrayOf(7, 7, 7).toList(), existingMedia.readBytes().toList())
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun backupRestoresRoomRowsAndQueuedMemoryPhoto() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val database = Room.inMemoryDatabaseBuilder(

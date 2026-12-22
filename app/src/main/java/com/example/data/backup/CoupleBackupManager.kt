@@ -12,6 +12,9 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -24,6 +27,12 @@ class CoupleBackupManager(
     private val context: Context,
     private val database: OnlyForUsDatabase,
 ) {
+    private data class MediaRestore(
+        val destination: File,
+        val rollbackFile: File?,
+        val installFile: File,
+    )
+
     private val tableNames = listOf(
         "user_profiles",
         "couple_spaces",
@@ -157,6 +166,7 @@ class CoupleBackupManager(
     suspend fun restoreFrom(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         val stagedMedia = linkedMapOf<String, File>()
         val stagingDir = File(context.cacheDir, "backup_restore_${System.currentTimeMillis()}")
+        val installedMedia = mutableListOf<MediaRestore>()
         try {
             stagingDir.mkdirs()
             var manifest: JSONObject? = null
@@ -206,23 +216,67 @@ class CoupleBackupManager(
                 "В резервной копии отсутствуют обязательные таблицы"
             }
 
-            val restoredMediaPaths = linkedMapOf<String, String>()
-            stagedMedia.forEach { (remoteName, staged) ->
-                val directory = if (remoteName.startsWith("home_")) "home_photo" else "memories"
-                val targetDir = File(context.filesDir, directory).apply { mkdirs() }
-                val destination = File(targetDir, remoteName)
-                staged.copyTo(destination, overwrite = true)
-                restoredMediaPaths[remoteName] = destination.absolutePath
+            val tablePayloads = mutableMapOf<String, JSONObject>()
+            tableNames.forEach { table ->
+                val tableData = tables.getJSONObject(table)
+                val columns = tableData.getJSONArray("columns")
+                val rows = tableData.getJSONArray("rows")
+                val actualColumns = getTableColumns(db, table)
+                val backupColumns = (0 until columns.length()).map { columns.getString(it) }
+                require(backupColumns == actualColumns) { "Структура таблицы $table не совпадает с текущей версией приложения" }
+                for (rowIndex in 0 until rows.length()) {
+                    val values = rows.getJSONArray(rowIndex)
+                    require(values.length() == backupColumns.size) { "Повреждена строка таблицы $table" }
+                }
+                tablePayloads[table] = tableData
             }
 
-            db.beginTransaction()
+            val restoredMediaPaths = linkedMapOf<String, String>()
+            var transactionCommitted = false
             try {
+                stagedMedia.forEach { (remoteName, staged) ->
+                    val directory = if (remoteName.startsWith("home_")) "home_photo" else "memories"
+                    val targetDir = File(context.filesDir, directory).apply { mkdirs() }
+                    val destination = File(targetDir, remoteName)
+                    val installToken = UUID.randomUUID().toString()
+                    val installFile = File(targetDir, ".$remoteName.restore-$installToken")
+                    val rollbackFile = if (destination.exists()) {
+                        File(targetDir, ".$remoteName.rollback-$installToken")
+                    } else null
+
+                    staged.copyTo(installFile, overwrite = false)
+                    if (rollbackFile != null) {
+                        Files.move(
+                            destination.toPath(),
+                            rollbackFile.toPath(),
+                            StandardCopyOption.ATOMIC_MOVE,
+                        )
+                    }
+                    try {
+                        Files.move(
+                            installFile.toPath(),
+                            destination.toPath(),
+                            StandardCopyOption.ATOMIC_MOVE,
+                            StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    } catch (error: Exception) {
+                        rollbackFile?.let {
+                            Files.move(it.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                        }
+                        installFile.delete()
+                        throw error
+                    }
+                    installedMedia += MediaRestore(destination, rollbackFile, installFile)
+                    restoredMediaPaths[remoteName] = destination.absolutePath
+                }
+
+                db.beginTransaction()
                 tableNames.asReversed().forEach { table ->
                     db.execSQL("DELETE FROM `$table`")
                 }
 
                 tableNames.forEach { table ->
-                    val tableData = tables.getJSONObject(table)
+                    val tableData = tablePayloads.getValue(table)
                     val columns = tableData.getJSONArray("columns")
                     val rows = tableData.getJSONArray("rows")
                     val actualColumns = getTableColumns(db, table)
@@ -249,15 +303,47 @@ class CoupleBackupManager(
                     }
                 }
                 db.setTransactionSuccessful()
+                transactionCommitted = true
+            } catch (error: Exception) {
+                throw error
             } finally {
-                db.endTransaction()
+                if (db.inTransaction()) db.endTransaction()
+            }
+
+            if (transactionCommitted) {
+                installedMedia.forEach { restore ->
+                    restore.rollbackFile?.delete()
+                    restore.installFile.delete()
+                }
+            } else {
+                rollbackMedia(installedMedia)
             }
 
             stagingDir.deleteRecursively()
             Result.success(Unit)
         } catch (error: Exception) {
+            rollbackMedia(installedMedia)
             stagingDir.deleteRecursively()
             Result.failure(error)
+        }
+    }
+
+    private fun rollbackMedia(installedMedia: List<MediaRestore>) {
+        installedMedia.asReversed().forEach { restore ->
+            runCatching {
+                if (restore.rollbackFile?.isFile == true) {
+                    Files.move(
+                        restore.rollbackFile.toPath(),
+                        restore.destination.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                } else {
+                    restore.destination.delete()
+                }
+            }
+            restore.installFile.delete()
+            restore.rollbackFile?.delete()
         }
     }
 
