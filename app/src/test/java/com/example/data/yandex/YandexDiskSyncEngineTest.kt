@@ -183,7 +183,7 @@ class YandexDiskSyncEngineTest {
                 }
                 path.endsWith("/resources/download") -> {
                     code = 200
-                    val href = if (queryPath?.endsWith(".json") == true) {
+                    val href = if (queryPath?.contains("/changes/") == true) {
                         "https://download.yandex.net/change-event"
                     } else {
                         "https://download.yandex.net/couple"
