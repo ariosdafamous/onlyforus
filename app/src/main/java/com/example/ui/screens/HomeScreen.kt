@@ -329,170 +329,32 @@ fun HomeScreen(
             }
         }
 
-        // Hero Banner Card with overlapping avatars and live counter
+        // Compact relationship date
         item {
             Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                tonalElevation = 2.dp,
-                shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth().testTag("home_relationship_since"),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
             ) {
-                Column {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(210.dp),
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.img_couple_hero),
-                            contentDescription = stringResource(R.string.cd_hero_couple),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.Transparent,
-                                            Color.Transparent,
-                                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.85f),
-                                            MaterialTheme.colorScheme.surfaceContainerLowest,
-                                        ),
-                                    ),
-                                ),
-                        )
-                        // Overlapping couple avatars anchored dead-center bottom
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .offset(y = 14.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                PartnerAvatar(
-                                    partner = Partner.LYOVA,
-                                    size = 58.dp,
-                                    ringColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                    ringWidth = 3.dp,
-                                )
-                                PartnerAvatar(
-                                    partner = Partner.ULYASHA,
-                                    size = 58.dp,
-                                    ringColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                    ringWidth = 3.dp,
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Favorite,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 22.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        val startDate = uiState.couple.startDateEpochDay
-                        if (startDate != null) {
-                            val totalDays = DateUtils.daysTogether(startDate)
-                            Text(
-                                text = stringResource(R.string.home_together_label),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = DateUtils.formatDaysCount(totalDays),
-                                style = MaterialTheme.typography.displayLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "${DateUtils.formatTogetherDuration(startDate)} · с ${DateUtils.formatEpochDay(startDate)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            val daysToAnniv = DateUtils.daysUntilNextAnniversary(startDate)
-                            Surface(
-                                onClick = onPickStartDateClick,
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("hero_anniversary_chip"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CalendarMonth,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = if (daysToAnniv == 0L) {
-                                            "Сегодня ваша годовщина!"
-                                        } else {
-                                            "До годовщины: ${DateUtils.formatDaysCount(daysToAnniv)}"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    )
-                                }
-                            }
-                        } else {
-                            Text(
-                                text = "С какого дня началась ваша история?",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Выберите дату знакомства или отношений, чтобы видеть счётчик дней и годовщины.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Button(
-                                onClick = onPickStartDateClick,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("set_start_date_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CalendarMonth,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.home_set_start_date))
-                            }
-                        }
-                    }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Мы вместе уже с 6 апреля 2020",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
             }
         }
