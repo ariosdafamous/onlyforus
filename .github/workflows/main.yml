@@ -31,12 +31,12 @@ jobs:
       - name: Read app version
         id: app_version
         run: |
-          VERSION_NAME=$(sed -nE 's/^[[:space:]]*versionName = \"([^\"]+)\".*/\\1/p' app/build.gradle.kts | head -n 1)
-          if [ -z \"$VERSION_NAME\" ]; then
-            echo \"Could not read versionName from app/build.gradle.kts\"
+          VERSION_NAME=$(grep -m1 -E 'versionName[[:space:]]*=' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VERSION_NAME" ]; then
+            echo "Could not read versionName from app/build.gradle.kts"
             exit 1
           fi
-          echo \"version_name=$VERSION_NAME\" >> \"$GITHUB_OUTPUT\"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Set up Java
         uses: actions/setup-java@v4
