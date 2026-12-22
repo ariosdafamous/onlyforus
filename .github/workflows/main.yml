@@ -5,6 +5,7 @@ on:
   pull_request:
     branches:
       - main
+      - fix/room-migration-schema-v5
   push:
     branches:
       - main
