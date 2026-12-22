@@ -179,10 +179,28 @@ class CoupleViewModel(
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
+    private val networkAvailable = MutableStateFlow(hasValidatedNetwork())
+
+    private fun hasValidatedNetwork(): Boolean {
+        val network = connectivityManager.activeNetwork ?: return false
+        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            networkAvailable.value = hasValidatedNetwork()
+        }
+
+        override fun onLost(network: Network) {
+            networkAvailable.value = hasValidatedNetwork()
+        }
+
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            networkAvailable.value = hasInternet
             if (hasInternet) {
                 viewModelScope.launch {
                     currentReady?.coupleId?.takeIf { it.isNotBlank() }?.let(::triggerBackgroundSync)
@@ -306,20 +324,23 @@ class CoupleViewModel(
         .map { it?.coupleId?.takeIf { id -> id.isNotBlank() } }
         .flatMapLatest { coupleId ->
             if (coupleId == null) {
-                repository.syncStatus
+                combine(repository.syncStatus, networkAvailable) { status, online ->
+                    status.copy(isNetworkAvailable = online)
+                }
             } else {
                 combine(
                     repository.syncStatus,
                     repository.observePendingOpsCount(coupleId),
-                ) { status, pendingCount ->
-                    status.copy(pendingOpsCount = pendingCount)
+                    networkAvailable,
+                ) { status, pendingCount, online ->
+                    status.copy(pendingOpsCount = pendingCount, isNetworkAvailable = online)
                 }
             }
         }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
-            initialValue = repository.syncStatus.value,
+            initialValue = repository.syncStatus.value.copy(isNetworkAvailable = networkAvailable.value),
         )
 
     private val currentReady: CoupleUiState?
