@@ -17,6 +17,12 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication">
+        <meta-data
+            android:name="com.yandex.auth.CLIENT_ID"
+            android:value="${YANDEX_CLIENT_ID}" />
+        <meta-data
+            android:name="com.yandex.auth.OAUTH_HOST"
+            android:value="oauth.yandex.ru" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
