@@ -450,11 +450,11 @@ class YandexDiskSyncEngine(
     }
 
     private suspend fun applyChangeEvent(coupleId: String, rawJson: String): Boolean {
-        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return true
+        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
         val opId = json.optString("opId")
         if (opId.isNotBlank() && dao.isEventProcessed(opId)) return true
         val entityType = json.optString("entityType")
-        val data = json.optJSONObject("data") ?: return true
+        val data = json.optJSONObject("data") ?: return false
 
         when (entityType) {
             ENTITY_COUPLE -> mergeCoupleEvent(coupleId, data)
@@ -465,6 +465,7 @@ class YandexDiskSyncEngine(
             ENTITY_MEMORY -> mergeMemoryEvent(coupleId, data)
             ENTITY_WISHLIST -> mergeWishlistEvent(coupleId, data)
             ENTITY_GAME -> mergeGameEvent(coupleId, data)
+            else -> return false
         }
         if (opId.isNotBlank()) {
             dao.markEventProcessed(ProcessedEventEntity(opId, System.currentTimeMillis()))
