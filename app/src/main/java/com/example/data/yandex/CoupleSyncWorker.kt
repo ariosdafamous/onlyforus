@@ -63,6 +63,13 @@ object CoupleSyncScheduler {
     private const val ONE_TIME_PREFIX = "couple_sync_"
     private const val PERIODIC_PREFIX = "couple_periodic_sync_"
 
+    fun cancel(context: Context, coupleId: String) {
+        if (coupleId.isBlank()) return
+        val workManager = WorkManager.getInstance(context.applicationContext)
+        workManager.cancelUniqueWork(ONE_TIME_PREFIX + coupleId)
+        workManager.cancelUniqueWork(PERIODIC_PREFIX + coupleId)
+    }
+
     fun enqueue(context: Context, coupleId: String) {
         if (coupleId.isBlank()) return
         val workManager = WorkManager.getInstance(context.applicationContext)
