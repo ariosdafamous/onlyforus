@@ -212,7 +212,7 @@ jobs:
       - name: Rename APK for updater
         env:
           APP_VERSION: ${{ needs.build.outputs.version_name }}
-        run: mv dist/app-release.apk \"dist/OnlyForUs-${APP_VERSION}.apk\"
+        run: mv dist/app-release.apk "dist/OnlyForUs-${APP_VERSION}.apk"
 
       - name: Publish versioned release
         uses: softprops/action-gh-release@v2
