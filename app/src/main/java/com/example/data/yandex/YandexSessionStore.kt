@@ -45,8 +45,21 @@ class YandexSessionStore(context: Context) {
 
     fun getAccessToken(): String? = getSession()?.accessToken
 
-    fun getSharedFolderPath(): String =
-        normalizeDiskFolderPath(prefs.getString(KEY_SHARED_FOLDER, DEFAULT_SHARED_FOLDER).orEmpty())
+    fun getSharedFolderPath(): String {
+        val saved = prefs.getString(KEY_SHARED_FOLDER, null)
+        val normalized = normalizeDiskFolderPath(saved ?: DEFAULT_SHARED_FOLDER)
+        // Migrate the old app default to the actual shared folder location.
+        // The invited account may still resolve to a different path; sync discovery handles that.
+        return if (
+            normalized.equals("disk:/OnlyForUs", ignoreCase = true) ||
+            normalized.equals("disk:/onlyforus", ignoreCase = true) ||
+            normalized.equals("disk:/OnlyForUs/OnlyForUsCloud", ignoreCase = true)
+        ) {
+            DEFAULT_SHARED_FOLDER
+        } else {
+            normalized
+        }
+    }
 
     fun setSharedFolderPath(path: String) {
         prefs.edit()
@@ -120,7 +133,7 @@ class YandexSessionStore(context: Context) {
         private const val KEY_DISPLAY_NAME = "display_name"
         private const val KEY_SHARED_FOLDER = "shared_folder_path"
         private const val KEY_LAST_SYNCED_AT = "last_synced_at"
-        const val DEFAULT_SHARED_FOLDER = "disk:/OnlyForUs"
+        const val DEFAULT_SHARED_FOLDER = "disk:/onlyforus/onlyforuscloud"
 
         fun normalizeDiskFolderPath(raw: String): String {
             val cleaned = raw.trim()
