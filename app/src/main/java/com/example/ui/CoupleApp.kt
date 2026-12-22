@@ -420,6 +420,8 @@ private fun CoupleReadyScaffold(
                             AppTab.HOME -> HomeScreen(
                                 uiState = uiState,
                                 dailyQuestionState = dailyQuestionState,
+                                syncStatus = syncStatus,
+                                onSyncClick = viewModel::syncNow,
                                 onAskDailyQuestion = {
                                     aiViewModel.loadDailyQuestion(
                                         lyovaMood = MoodType.fromStored(uiState.couple.lyovaMood),
