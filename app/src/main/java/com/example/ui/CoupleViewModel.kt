@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 
 enum class AppTab {
     HOME, NOTES, IDEAS, GAMES, DATES
@@ -210,10 +211,26 @@ class CoupleViewModel(
     }
 
     override fun onCleared() {
+        foregroundSyncJob?.cancel()
         runCatching {
             connectivityManager.unregisterNetworkCallback(networkCallback)
         }
         super.onCleared()
+    }
+
+    fun onAppForegrounded() {
+        if (foregroundSyncJob?.isActive == true) return
+        foregroundSyncJob = viewModelScope.launch {
+            while (isActive) {
+                currentReady?.coupleId?.takeIf { it.isNotBlank() }?.let(::triggerBackgroundSync)
+                delay(60_000L)
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        foregroundSyncJob?.cancel()
+        foregroundSyncJob = null
     }
 
     private val filters = MutableStateFlow(FilterState())
@@ -227,6 +244,7 @@ class CoupleViewModel(
     private var initialSyncStartedForCoupleId: String? = null
     private var authErrorNotified = false
     private var syncJob: Job? = null
+    private var foregroundSyncJob: Job? = null
     private var syncRequestVersion = 0L
 
     val screenState: StateFlow<CoupleScreenState> = repository.observeUserProfile(currentUserId)
