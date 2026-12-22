@@ -22,6 +22,8 @@ data class GithubRelease(
 
 object GithubUpdateManager {
     private const val RELEASE_API = "https://api.github.com/repos/ariosdafamous/onlyforus/releases/latest"
+    private const val FALLBACK_NOTES =
+        "В этой версии подготовлены исправления и улучшения. Подробности доступны на странице релиза."
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -52,11 +54,18 @@ object GithubUpdateManager {
                     break
                 }
             }
+
+            val releaseUrl = json.optString("html_url")
+            val releaseBody = json.optString("body").trim().take(1200)
+            val notes = releaseBody.takeIf { body ->
+                body.isNotBlank() && body.any { it in '\u0400'..'\u04FF' }
+            } ?: FALLBACK_NOTES
+
             return GithubRelease(
                 versionName = tag,
                 downloadUrl = downloadUrl ?: error("В релизе нет файла OnlyForUs-$tag.apk"),
-                releaseUrl = json.optString("html_url"),
-                notes = json.optString("body").take(1200),
+                releaseUrl = releaseUrl,
+                notes = notes,
             )
         }
     }
