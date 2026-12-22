@@ -292,14 +292,15 @@ class YandexDiskSyncEngine(
             diagnostics += "корень disk:/ доступен, папок: ${directories.size}"
             directories.forEach { item ->
                 diagnostics += "корень: ${item.name} (${item.path})"
-                if (item.name.equals("onlyforus", ignoreCase = true)) {
-                    val children = diskClient.listFiles(item.path)
-                    diagnostics += "${item.path}: вложенных элементов ${children.size}"
-                    children.filter { it.type == "dir" }.forEach { child ->
-                        if (child.name.equals("onlyforuscloud", ignoreCase = true)) {
-                            candidates.add(YandexSessionStore.normalizeDiskFolderPath(child.path))
-                        }
-                    }
+                // A shared folder can itself be mounted directly in the invited user's
+                // disk root (for example disk:/OnlyForUs). Inspect every root directory
+                // instead of assuming a particular lowercase nested folder structure.
+                candidates.add(YandexSessionStore.normalizeDiskFolderPath(item.path))
+
+                val children = diskClient.listFiles(item.path)
+                diagnostics += "${item.path}: вложенных элементов ${children.size}"
+                children.filter { it.type == "dir" }.forEach { child ->
+                    candidates.add(YandexSessionStore.normalizeDiskFolderPath(child.path))
                 }
             }
         } catch (e: Exception) {
