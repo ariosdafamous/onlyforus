@@ -1,5 +1,6 @@
 package com.example.data.yandex
 
+import android.system.Os
 import com.example.data.SyncApiException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -200,8 +201,10 @@ class YandexDiskClient(
 
     suspend fun downloadFile(remotePath: String, destFile: File): Boolean = withContext(Dispatchers.IO) {
         val href = getDownloadHrefOrNull(remotePath) ?: return@withContext false
-        destFile.parentFile?.mkdirs()
-        val tempFile = File(destFile.parentFile, "${destFile.name}.tmp")
+        val parent = destFile.parentFile ?: File(".")
+        if (!parent.exists() && !parent.mkdirs()) {
+            error("Не удалось создать папку для загруженного файла")
+        }
         val request = Request.Builder().url(href).get().build()
         httpClient.newCall(request).execute().use { response ->
             if (response.code == 404) return@withContext false
@@ -209,13 +212,21 @@ class YandexDiskClient(
                 throw parseError(response.code, response.body?.string().orEmpty())
             }
             val stream = response.body?.byteStream() ?: return@withContext false
-            stream.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output)
+            val tempFile = File.createTempFile("onlyforus-download-", ".tmp", parent)
+            try {
+                stream.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output)
+                    }
                 }
+                // POSIX rename within the same directory atomically replaces an existing
+                // destination. A failed or interrupted download therefore leaves the old
+                // cached photo untouched.
+                Os.rename(tempFile.absolutePath, destFile.absolutePath)
+                true
+            } finally {
+                tempFile.delete()
             }
-            if (destFile.exists()) destFile.delete()
-            tempFile.renameTo(destFile)
         }
     }
 
