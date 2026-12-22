@@ -22,7 +22,6 @@ data class GithubRelease(
 
 object GithubUpdateManager {
     private const val RELEASE_API = "https://api.github.com/repos/ariosdafamous/onlyforus/releases/latest"
-    private const val APK_NAME = "OnlyForUs.apk"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -48,14 +47,14 @@ object GithubUpdateManager {
             var downloadUrl: String? = null
             for (index in 0 until assets.length()) {
                 val asset = assets.getJSONObject(index)
-                if (asset.optString("name") == APK_NAME) {
+                if (asset.optString("name") == "OnlyForUs-$tag.apk") {
                     downloadUrl = asset.optString("browser_download_url")
                     break
                 }
             }
             return GithubRelease(
                 versionName = tag,
-                downloadUrl = downloadUrl ?: error("В релизе нет файла $APK_NAME"),
+                downloadUrl = downloadUrl ?: error("В релизе нет файла OnlyForUs-$tag.apk"),
                 releaseUrl = json.optString("html_url"),
                 notes = json.optString("body").take(1200),
             )
@@ -68,7 +67,7 @@ object GithubUpdateManager {
             .header("User-Agent", "OnlyForUs-Android")
             .build()
         val directory = File(context.cacheDir, "updates").apply { mkdirs() }
-        val apk = File(directory, APK_NAME)
+        val apk = File(directory, "OnlyForUs-${release.versionName}.apk")
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Не удалось скачать APK: HTTP ${response.code}")
             val body = response.body ?: error("GitHub вернул пустой APK")
