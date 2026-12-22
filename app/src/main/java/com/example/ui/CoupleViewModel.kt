@@ -375,6 +375,10 @@ class CoupleViewModel(
         }
     }
 
+    fun cancelBackgroundSync() {
+        currentReady?.coupleId?.let(repository::cancelBackgroundSync)
+    }
+
     fun syncNow() {
         val ready = currentReady ?: return
         repository.enqueueBackgroundSync(ready.coupleId)
