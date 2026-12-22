@@ -67,6 +67,7 @@ jobs:
           fi
 
       - name: Decode release keystore
+        if: github.event_name != 'pull_request'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -142,7 +143,14 @@ jobs:
             echo "__OFU_EOF__"
           } >> "$GITHUB_ENV"
 
+      - name: Test, lint, and build PR debug APK
+        if: github.event_name == 'pull_request'
+        run: |
+          chmod +x gradlew
+          ./gradlew --build-cache --configuration-cache testDebugUnitTest lintDebug assembleDebug
+
       - name: Test, lint, and build signed release APK
+        if: github.event_name != 'pull_request'
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/onlyforus-release.jks
           STORE_PASSWORD: ${{ env.CLEAN_STORE_PASS }}
@@ -153,6 +161,7 @@ jobs:
           ./gradlew --build-cache --configuration-cache testDebugUnitTest lintDebug assembleRelease
 
       - name: Verify APK signing SHA-256
+        if: github.event_name != 'pull_request'
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
           APKSIGNER="$ANDROID_HOME/build-tools/37.0.0/apksigner"
@@ -166,10 +175,20 @@ jobs:
           fi
 
       - name: Cleanup keystore
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         run: rm -f "$GITHUB_WORKSPACE/onlyforus-release.jks"
 
+      - name: Upload PR Debug APK
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: OnlyForUs-PR-Debug-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload Release APK
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: OnlyForUs-Release-APK
