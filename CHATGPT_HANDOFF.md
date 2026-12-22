@@ -9,8 +9,13 @@
 ## PR #19 / текущий HEAD
 
 - Ветка: `test/yandex-sync-engine`
-- HEAD до новых изменений: `56e300419506bd5bb43db437e09c1285410ae728`
+- Текущий HEAD: `22cecf381b28f804a53199c2ad74f3ad4237cb84`
 - Worktree: `/tmp/onlyforus-pr19`
+- Commits ночного спринта:
+  - `fa457d12311665dc700b59635a05252f1bff3c56` — защитить restore media и доступ к фото пары
+  - `e0011fad26fb6e20b18be2e475337f2f9fe633f0` — сохранить rollback-копию и добавить SQL rollback-тест
+  - `de47094acafe1cdfbba9a0a8f16f40e1598a711c` — API 21-compatible `Os.rename`
+  - `22cecf381b28f804a53199c2ad74f3ad4237cb84` — portable rename seam для Robolectric
 
 ## Изменения в PR #19
 
@@ -39,8 +44,9 @@
 - Ветка содержит двухбазовые fake-Disk тесты для wishlist, outbox и главной фотографии.
 - Есть тест удаления желания при офлайн-правках и сетевом восстановлении.
 - Есть тесты замены/удаления фото, stale snapshot и одновременных offline публикаций.
-- CI на HEAD `56e300419506bd5bb43db437e09c1285410ae728` ранее был зелёным в workflow_dispatch.
-- PR-triggered workflow для того же SHA ранее был `action_required`.
+- Финальный workflow_dispatch на HEAD `22cecf381b28f804a53199c2ad74f3ad4237cb84`: `success` run `51177309604`.
+- Unit tests, Android lint, signed release APK, APK signature verification прошли.
+- Publish GitHub Release был пропущен; релиз не создавался.
 
 ## Что пока не подтверждено
 
@@ -51,8 +57,11 @@
 ## Безопасность CI
 
 - Отдельная ветка: `ci/harden-workflow`
+- Текущий HEAD: `ccfdc554dc0f339a4f46c6a0283fb0a7f0f1f374`
+- PR: https://github.com/ariosdafamous/onlyforus/pull/33
 - Цель: убрать release/signing secrets из PR-кода.
 - План job:
   - `check`: PR/fork/internal PR unit tests, lint, debug APK, без секретов;
   - `release`: signing только для trusted push/main или manual dispatch на main через protected environment;
   - `publish`: только push main из доверенного репозитория, release secrets не передаются PR-коду.
+- Workflow_dispatch run `51174973691` завершён `success`; unit tests, lint и assembleDebug прошли.
