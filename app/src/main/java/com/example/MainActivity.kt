@@ -98,10 +98,13 @@ private fun AppContent(
         isInstallingUpdate = true
         updateScope.launch {
             try {
-                withContext(Dispatchers.IO) {
+                val installerStarted = withContext(Dispatchers.IO) {
                     GithubUpdateManager.downloadAndInstall(context.applicationContext, release)
                 }
                 availableUpdate = null
+                if (!installerStarted) {
+                    updateMessage = "Разреши OnlyForUs устанавливать приложения в настройках Android, затем снова нажми «Проверить обновления»."
+                }
             } catch (error: Exception) {
                 updateMessage = "Не удалось установить обновление: ${error.message ?: "ошибка"}"
             } finally {
