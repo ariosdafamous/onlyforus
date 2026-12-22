@@ -45,7 +45,7 @@ class YandexDiskSyncEngine(
     private val diskClient: YandexDiskClient,
     private val sessionStore: YandexSessionStore,
 ) {
-    private val syncMutex = Mutex()
+    private val syncMutex = processSyncMutex
     private val safeFileRegex = Regex("^[A-Za-z0-9._-]{4,120}$")
 
     suspend fun syncCoupleSpace(coupleId: String): Result<Unit> = syncMutex.withLock {
@@ -497,6 +497,7 @@ class YandexDiskSyncEngine(
     }
 
     companion object {
+        private val processSyncMutex = Mutex()
         private const val TAG = "YandexSyncEngine"
         const val ENTITY_COUPLE = "COUPLE"
         const val ENTITY_HUG = "HUG"
