@@ -144,6 +144,15 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest lintDebug --no-configuration-cache
 
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: onlyforus-unit-test-reports
+          path: app/build/test-results/testDebugUnitTest/*.xml
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Build signed release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/onlyforus-release.jks
