@@ -88,10 +88,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+private fun decodeHomePhoto(path: String): androidx.compose.ui.graphics.ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    var sampleSize = 1
+    val longestSide = maxOf(bounds.outWidth, bounds.outHeight)
+    while (longestSide / sampleSize > 600) sampleSize *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return BitmapFactory.decodeFile(path, options)?.asImageBitmap()
+}
+
 @Composable
 private fun HomePhotoTile(path: String?, onPick: () -> Unit, onDelete: () -> Unit) {
     val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, path) {
-        value = withContext(Dispatchers.IO) { path?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() } }
+        value = withContext(Dispatchers.IO) { path?.let(::decodeHomePhoto) }
     }
     val shape = RoundedCornerShape(20.dp)
     Box(
