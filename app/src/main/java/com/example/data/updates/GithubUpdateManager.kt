@@ -62,7 +62,7 @@ object GithubUpdateManager {
         }
     }
 
-    fun downloadAndInstall(context: Context, release: GithubRelease) {
+    fun downloadAndInstall(context: Context, release: GithubRelease): Boolean {
         val request = Request.Builder()
             .url(release.downloadUrl)
             .header("User-Agent", "OnlyForUs-Android")
@@ -88,7 +88,7 @@ object GithubUpdateManager {
                 Uri.parse("package:${context.packageName}"),
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(settingsIntent)
-            return
+            return false
         }
 
         val apkUri = FileProvider.getUriForFile(
@@ -101,6 +101,7 @@ object GithubUpdateManager {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(installIntent)
+        return true
     }
 
     private fun compareVersions(first: String, second: String): Int {
