@@ -128,6 +128,4 @@ interface OnlyForUsDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun markEventProcessed(event: ProcessedEventEntity)
 
-    @Query("SELECT COUNT(*) FROM processed_events WHERE eventId LIKE 'hug_%'")
-    suspend fun countProcessedHugs(): Long
 }
