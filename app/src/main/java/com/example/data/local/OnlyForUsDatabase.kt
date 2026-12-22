@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PendingSyncOpEntity::class,
         ProcessedEventEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class OnlyForUsDatabase : RoomDatabase() {
@@ -85,6 +85,15 @@ abstract class OnlyForUsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `lyovaAvatarKey` TEXT NOT NULL DEFAULT 'default'")
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `lyovaAvatarUpdatedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `ulyashaAvatarKey` TEXT NOT NULL DEFAULT 'default'")
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `ulyashaAvatarUpdatedAt` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): OnlyForUsDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -92,7 +101,7 @@ abstract class OnlyForUsDatabase : RoomDatabase() {
                     OnlyForUsDatabase::class.java,
                     "onlyforus.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }
