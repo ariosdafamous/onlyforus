@@ -35,7 +35,6 @@ class YandexDiskSyncEngineTest {
             val engine = engine(context, dao, sessionStore, FakeDiskApi(snapshotId = COUPLE_ID))
 
             assertEquals("disk:/OnlyForUs", engine.findSharedFolderPath(COUPLE_ID))
-            assertEquals("disk:/OnlyForUs", sessionStorePathAfterDiscovery(engine, COUPLE_ID))
         }
     }
 
@@ -94,11 +93,6 @@ class YandexDiskSyncEngineTest {
         diskClient = YandexDiskClient(tokenProvider = { "test-token" }, httpClient = api.client),
         sessionStore = sessionStore,
     )
-
-    private suspend fun sessionStorePathAfterDiscovery(
-        engine: YandexDiskSyncEngine,
-        coupleId: String,
-    ): String? = engine.findSharedFolderPath(coupleId)
 
     private suspend fun withFixture(
         block: suspend (Context, OnlyForUsDao, YandexSessionStore) -> Unit,
@@ -174,14 +168,9 @@ class YandexDiskSyncEngineTest {
                 path.endsWith("/resources") && request.url.queryParameter("limit") == "0" -> {
                     code = if (
                         queryPath == "disk:/OnlyForUs" ||
-                        queryPath == "disk:/missing" ||
-                        queryPath == YandexSessionStore.DEFAULT_SHARED_FOLDER ||
-                        queryPath == "disk:/onlyforuscloud"
-                    ) {
-                        if (queryPath == "disk:/OnlyForUs") 200 else 404
-                    } else {
-                        404
-                    }
+                        queryPath == "disk:/OnlyForUs/changes" ||
+                        queryPath == "disk:/OnlyForUs/media"
+                    ) 200 else 404
                     body = if (code == 200) """{"name":"OnlyForUs","type":"dir"}""" else """{"error":"NotFoundError"}"""
                 }
                 path.endsWith("/resources") && queryPath == "disk:/" -> {
