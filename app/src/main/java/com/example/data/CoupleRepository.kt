@@ -138,6 +138,7 @@ class CoupleRepository(
             return Result.failure(check.exceptionOrNull() ?: Exception("Не удалось открыть папку на Яндекс Диске"))
         }
         _syncStatus.update { it.copy(sharedFolderPath = normalized, isFolderConnected = true) }
+        enqueueBackgroundSync(coupleId)
         return syncNow(coupleId)
     }
 
@@ -181,6 +182,7 @@ class CoupleRepository(
                 ),
             )
             enqueueCoupleEvent(code, coupleEntity)
+            enqueueBackgroundSync(code)
             syncNow(code)
             Result.success(code)
         } catch (e: CancellationException) {
@@ -260,6 +262,7 @@ class CoupleRepository(
                 ),
             )
             enqueueCoupleEvent(resolvedCoupleId, coupleEntity)
+            enqueueBackgroundSync(resolvedCoupleId)
             syncNow(resolvedCoupleId)
             Result.success(resolvedCoupleId)
         } catch (e: CancellationException) {
