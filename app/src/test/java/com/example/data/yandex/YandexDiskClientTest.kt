@@ -1,6 +1,8 @@
 package com.example.data.yandex
 
 import com.example.data.SyncApiException
+import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -115,6 +117,53 @@ class YandexDiskClientTest {
         val buffer = Buffer()
         fake.requests[1].body!!.writeTo(buffer)
         assertEquals(payload, buffer.readUtf8())
+    }
+
+
+    @Test
+    fun downloadFile_atomicallyReplacesExistingFileAfterSuccessfulDownload() = runBlocking {
+        val directory = File(
+            System.getProperty("java.io.tmpdir"),
+            "onlyforus-download-${UUID.randomUUID()}",
+        ).apply { mkdirs() }
+        try {
+            val destination = File(directory, "photo.jpg").apply { writeText("old photo") }
+            val fake = FakeHttpClient(
+                response(200, """{"href":"https://downloader.yandex.net/download/photo"}"""),
+                response(200, "new photo"),
+            )
+
+            assertTrue(client(fake).downloadFile("disk:/photo.jpg", destination))
+            assertEquals("new photo", destination.readText())
+            assertEquals(1, directory.listFiles()?.size)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadFile_httpFailureKeepsExistingFileUntouched() = runBlocking {
+        val directory = File(
+            System.getProperty("java.io.tmpdir"),
+            "onlyforus-download-${UUID.randomUUID()}",
+        ).apply { mkdirs() }
+        try {
+            val destination = File(directory, "photo.jpg").apply { writeText("active photo") }
+            val fake = FakeHttpClient(
+                response(200, """{"href":"https://downloader.yandex.net/download/photo"}"""),
+                response(500, """{"error":"InternalError","message":"Download failed"}"""),
+            )
+
+            val result = runCatching {
+                client(fake).downloadFile("disk:/photo.jpg", destination)
+            }
+
+            assertTrue(result.isFailure)
+            assertEquals("active photo", destination.readText())
+            assertEquals(1, directory.listFiles()?.size)
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     private fun client(fake: FakeHttpClient) =
