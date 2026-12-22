@@ -1,6 +1,11 @@
 package com.example.data.yandex
 
 import com.example.data.SyncApiException
+import android.system.Os
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -16,9 +21,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], shadows = [ShadowOsRename::class])
 class YandexDiskClientTest {
 
     @Test
@@ -117,6 +124,73 @@ class YandexDiskClientTest {
         assertEquals(payload, buffer.readUtf8())
     }
 
+
+    @Test
+    fun downloadFile_atomicallyReplacesExistingFileAfterSuccessfulDownload() = runBlocking {
+        val directory = File(
+            System.getProperty("java.io.tmpdir"),
+            "onlyforus-download-${UUID.randomUUID()}",
+        ).apply { mkdirs() }
+        try {
+            val destination = File(directory, "photo.jpg").apply { writeText("old photo") }
+            val fake = FakeHttpClient(
+                response(200, """{"href":"https://downloader.yandex.net/download/photo"}"""),
+                response(200, "new photo"),
+            )
+
+            assertTrue(client(fake).downloadFile("disk:/photo.jpg", destination))
+            val actualContent = destination.readText()
+            assertEquals("Downloaded bytes must replace the old photo; actual content: <$actualContent>", "new photo", actualContent)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadFile_removesTemporaryFileAfterReplacement() = runBlocking {
+        val directory = File(
+            System.getProperty("java.io.tmpdir"),
+            "onlyforus-download-${UUID.randomUUID()}",
+        ).apply { mkdirs() }
+        try {
+            val destination = File(directory, "photo.jpg").apply { writeText("old photo") }
+            val fake = FakeHttpClient(
+                response(200, """{"href":"https://downloader.yandex.net/download/photo"}"""),
+                response(200, "new photo"),
+            )
+
+            assertTrue(client(fake).downloadFile("disk:/photo.jpg", destination))
+            assertEquals("Only the destination file should remain", 1, directory.listFiles()?.size)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadFile_httpFailureKeepsExistingFileUntouched() = runBlocking {
+        val directory = File(
+            System.getProperty("java.io.tmpdir"),
+            "onlyforus-download-${UUID.randomUUID()}",
+        ).apply { mkdirs() }
+        try {
+            val destination = File(directory, "photo.jpg").apply { writeText("active photo") }
+            val fake = FakeHttpClient(
+                response(200, """{"href":"https://downloader.yandex.net/download/photo"}"""),
+                response(500, """{"error":"InternalError","message":"Download failed"}"""),
+            )
+
+            val result = runCatching {
+                client(fake).downloadFile("disk:/photo.jpg", destination)
+            }
+
+            assertTrue(result.isFailure)
+            assertEquals("active photo", destination.readText())
+            assertEquals(1, directory.listFiles()?.size)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     private fun client(fake: FakeHttpClient) =
         YandexDiskClient(tokenProvider = { "test-token" }, httpClient = fake.client)
 
@@ -144,5 +218,22 @@ class YandexDiskClientTest {
                 },
             )
             .build()
+    }
+}
+
+
+@Implements(Os::class)
+class ShadowOsRename {
+    companion object {
+        @Implementation
+        @JvmStatic
+        fun rename(oldPath: String, newPath: String) {
+            Files.move(
+                File(oldPath).toPath(),
+                File(newPath).toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
     }
 }
