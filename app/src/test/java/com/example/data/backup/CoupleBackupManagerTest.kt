@@ -17,10 +17,80 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import org.json.JSONObject
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class CoupleBackupManagerTest {
+
+    @Test
+    fun databaseFailureAfterMediaStagingRestoresExistingMediaAndRows() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(
+            context,
+            OnlyForUsDatabase::class.java,
+        ).allowMainThreadQueries().build()
+
+        try {
+            val dao = database.dao()
+            val now = System.currentTimeMillis()
+            val sourceMedia = File(context.cacheDir, "rollback-source.jpg").apply {
+                writeBytes(byteArrayOf(1, 2, 3, 4))
+            }
+            dao.upsertUserProfile(
+                UserProfileEntity(
+                    userId = "rollback-user",
+                    role = "LYOVA",
+                    coupleId = "rollback-couple",
+                    displayName = "Лёва",
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            dao.upsertMemory(
+                MemoryEntity(
+                    id = "rollback-memory",
+                    coupleId = "rollback-couple",
+                    authorUid = "rollback-user",
+                    author = "Лёва",
+                    memberUidsCsv = "rollback-user",
+                    title = "Rollback",
+                    story = "Restore rollback test",
+                    epochDay = 20001L,
+                    photoRemoteName = "mem_rollback.jpg",
+                    localPhotoPath = sourceMedia.absolutePath,
+                    revision = 1L,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+
+            val originalArchive = File(context.cacheDir, "rollback-original.zip")
+            val manager = CoupleBackupManager(context, database)
+            assertTrue(manager.exportTo(Uri.fromFile(originalArchive)).isSuccess)
+
+            val invalidArchive = File(context.cacheDir, "rollback-invalid.zip")
+            rewriteBackupWithDuplicateUserProfile(originalArchive, invalidArchive)
+
+            val mediaDir = File(context.filesDir, "memories").apply { mkdirs() }
+            val existingMedia = File(mediaDir, "mem_rollback.jpg").apply {
+                writeBytes(byteArrayOf(9, 9, 9))
+            }
+
+            val result = manager.restoreFrom(Uri.fromFile(invalidArchive))
+
+            assertTrue(result.isFailure)
+            assertNotNull(dao.getUserProfile("rollback-user"))
+            assertTrue(existingMedia.isFile)
+            assertEquals(byteArrayOf(9, 9, 9).toList(), existingMedia.readBytes().toList())
+        } finally {
+            database.close()
+        }
+    }
 
     @Test
     fun invalidRestorePreservesExistingRoomRowsAndMedia() = runBlocking {
@@ -146,4 +216,42 @@ class CoupleBackupManagerTest {
             database.close()
         }
     }
+
+    private fun rewriteBackupWithDuplicateUserProfile(source: File, destination: File) {
+        val entries = linkedMapOf<String, ByteArray>()
+        ZipInputStream(source.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entries[entry.name] = zip.readBytes()
+                zip.closeEntry()
+            }
+        }
+
+        val manifestBytes = entries["manifest.json"] ?: error("backup lacks manifest")
+        val manifest = JSONObject(manifestBytes.toString(Charsets.UTF_8))
+        val dataBytes = entries["data.json"] ?: error("backup lacks data")
+        val data = JSONObject(dataBytes.toString(Charsets.UTF_8))
+        val userProfiles = data.getJSONObject("tables").getJSONObject("user_profiles")
+        val rows = userProfiles.getJSONArray("rows")
+        if (rows.length() > 0) {
+            rows.put(rows.getJSONArray(0))
+        }
+        val updatedData = data.toString().toByteArray(Charsets.UTF_8)
+        manifest.put("dataSha256", sha256(updatedData))
+        entries["data.json"] = updatedData
+        entries["manifest.json"] = manifest.toString().toByteArray(Charsets.UTF_8)
+
+        ZipOutputStream(destination.outputStream()).use { zip ->
+            entries.forEach { (name, bytes) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
 }

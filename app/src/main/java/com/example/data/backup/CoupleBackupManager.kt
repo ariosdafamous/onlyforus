@@ -3,6 +3,7 @@ package com.example.data.backup
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
+import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.local.OnlyForUsDatabase
 import kotlinx.coroutines.Dispatchers
@@ -243,6 +244,8 @@ class CoupleBackupManager(
                     val rollbackFile = if (destination.exists()) {
                         File(targetDir, ".$remoteName.rollback-$installToken")
                     } else null
+                    val restore = MediaRestore(destination, rollbackFile, installFile)
+                    installedMedia += restore
 
                     staged.copyTo(installFile, overwrite = false)
                     if (rollbackFile != null) {
@@ -266,7 +269,6 @@ class CoupleBackupManager(
                         installFile.delete()
                         throw error
                     }
-                    installedMedia += MediaRestore(destination, rollbackFile, installFile)
                     restoredMediaPaths[remoteName] = destination.absolutePath
                 }
 
@@ -330,7 +332,7 @@ class CoupleBackupManager(
 
     private fun rollbackMedia(installedMedia: List<MediaRestore>) {
         installedMedia.asReversed().forEach { restore ->
-            runCatching {
+            val rollbackSucceeded = runCatching {
                 if (restore.rollbackFile?.isFile == true) {
                     Files.move(
                         restore.rollbackFile.toPath(),
@@ -341,9 +343,11 @@ class CoupleBackupManager(
                 } else {
                     restore.destination.delete()
                 }
+            }.onFailure { error ->
+                Log.e("CoupleBackupManager", "Не удалось откатить media-файл ${restore.destination.name}", error)
             }
             restore.installFile.delete()
-            restore.rollbackFile?.delete()
+            if (rollbackSucceeded.isSuccess) restore.rollbackFile?.delete()
         }
     }
 
