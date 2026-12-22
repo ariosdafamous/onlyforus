@@ -562,6 +562,7 @@ private fun CoupleReadyScaffold(
             onCodeCopied = {
                 viewModel.notifyCodeCopied()
             },
+            onJoinCouple = viewModel::joinCoupleSpace,
             onSignOut = onSignOut,
             onCheckUpdates = onCheckUpdates,
             onDismiss = {

@@ -470,11 +470,10 @@ class CoupleViewModel(
                 setupState.value = SetupBusyState()
                 _toastEvents.tryEmit("Вы успешно подключились к паре!")
             } else {
-                setupState.value = SetupBusyState(
-                    isBusy = false,
-                    errorMessage = result.exceptionOrNull()?.localizedMessage
-                        ?: "Не удалось подключиться. Проверьте код и общую папку на Яндекс Диске.",
-                )
+                val message = result.exceptionOrNull()?.localizedMessage
+                    ?: "Не удалось подключиться. Проверьте код и общую папку на Яндекс Диске."
+                setupState.value = SetupBusyState(isBusy = false, errorMessage = message)
+                _toastEvents.tryEmit(message)
             }
         }
     }
