@@ -120,8 +120,8 @@ class YandexDiskSyncEngineTest {
             daoA.upsertWishlistItem(created)
             enqueueWishlistEvent(daoA, created, "CREATE")
 
-            assertTrue(engineA.syncCoupleSpace(COUPLE_ID).isSuccess)
-            assertTrue(engineB.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertSyncSuccess("client A", engineA.syncCoupleSpace(COUPLE_ID))
+            assertSyncSuccess("client B", engineB.syncCoupleSpace(COUPLE_ID))
             assertEquals("Новый геймпад", daoB.getWishlistItemById(created.id)?.title)
 
             val updated = created.copy(
