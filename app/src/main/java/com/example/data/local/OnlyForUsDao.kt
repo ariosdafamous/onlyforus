@@ -102,6 +102,9 @@ interface OnlyForUsDao {
     @Query("SELECT COUNT(*) FROM pending_sync_ops WHERE coupleId = :coupleId")
     fun observePendingOpsCount(coupleId: String): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM pending_sync_ops WHERE coupleId = :coupleId")
+    suspend fun getPendingOpsCount(coupleId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueueOp(op: PendingSyncOpEntity)
 
