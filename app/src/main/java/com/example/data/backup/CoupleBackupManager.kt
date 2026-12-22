@@ -86,6 +86,11 @@ class CoupleBackupManager(
                                             "В очереди есть фотография для отправки, но её локальный файл недоступен. Сначала восстановите фото или завершите синхронизацию."
                                         }
                                     }
+                                    if (table == "couple_spaces" && !remoteName.isNullOrBlank()) {
+                                        require(safeName != null && file?.isFile == true) {
+                                            "Общая фотография ещё не загружена на устройство. Сначала выполните синхронизацию, затем создайте резервную копию."
+                                        }
+                                    }
                                     if (table in setOf("memories", "couple_spaces") && !path.isNullOrBlank()) {
                                         require(safeName != null && file?.isFile == true) {
                                             "Не удалось включить фотографию в резервную копию."
