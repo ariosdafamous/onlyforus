@@ -7,7 +7,9 @@ import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.OnlyForUsDao
 import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
+import com.example.data.local.WishlistItemEntity
 import kotlinx.coroutines.runBlocking
+import okio.Buffer
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -82,6 +84,158 @@ class YandexDiskSyncEngineTest {
         }
     }
 
+    @Test
+    fun wishlistCreateUpdateDelete_syncsBetweenTwoIndependentRoomDatabases() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val databaseA = Room.inMemoryDatabaseBuilder(context, OnlyForUsDatabase::class.java)
+            .allowMainThreadQueries().build()
+        val databaseB = Room.inMemoryDatabaseBuilder(context, OnlyForUsDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val daoA = databaseA.dao()
+            val daoB = databaseB.dao()
+            val sharedSpace = couple()
+            daoA.upsertCoupleSpace(sharedSpace)
+            daoB.upsertCoupleSpace(sharedSpace)
+
+            val remote = SharedFakeDiskApi(
+                initialFiles = mapOf(
+                    "disk:/OnlyForUs/couple.json" to YandexDiskSyncEngine.serializeCoupleSnapshot(sharedSpace).toByteArray(),
+                ),
+            )
+            val sessionA = YandexSessionStore(context).apply { setSharedFolderPath("disk:/OnlyForUs") }
+            val sessionB = YandexSessionStore(context).apply { setSharedFolderPath("disk:/OnlyForUs") }
+            val engineA = engine(context, daoA, sessionA, remote)
+            val engineB = engine(context, daoB, sessionB, remote)
+
+            val created = wishlistItem(
+                id = "wishlist-shared-1",
+                authorUid = "owner",
+                title = "Новый геймпад",
+                revision = 1L,
+                updatedAt = 100L,
+            )
+            daoA.upsertWishlistItem(created)
+            enqueueWishlistEvent(daoA, created, "CREATE")
+
+            assertTrue(engineA.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertTrue(engineB.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertEquals("Новый геймпад", daoB.getWishlistItemById(created.id)?.title)
+
+            val updated = created.copy(
+                title = "Геймпад для двоих",
+                purchased = true,
+                revision = 2L,
+                updatedAt = 200L,
+            )
+            daoB.upsertWishlistItem(updated)
+            enqueueWishlistEvent(daoB, updated, "UPDATE")
+
+            assertTrue(engineB.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertTrue(engineA.syncCoupleSpace(COUPLE_ID).isSuccess)
+            val receivedUpdate = daoA.getWishlistItemById(created.id)
+            assertEquals("Геймпад для двоих", receivedUpdate?.title)
+            assertEquals(true, receivedUpdate?.purchased)
+
+            val deleted = updated.copy(
+                revision = 3L,
+                updatedAt = 300L,
+                deletedAt = 300L,
+            )
+            daoB.upsertWishlistItem(deleted)
+            enqueueWishlistEvent(daoB, deleted, "DELETE")
+
+            assertTrue(engineB.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertTrue(engineA.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertEquals(300L, daoA.getWishlistItemById(created.id)?.deletedAt)
+
+            // Replaying the same immutable events must not duplicate or resurrect the item.
+            assertTrue(engineA.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertEquals(300L, daoA.getWishlistItemById(created.id)?.deletedAt)
+            assertEquals(1, remote.fileCount("disk:/OnlyForUs/changes"))
+        } finally {
+            databaseA.close()
+            databaseB.close()
+        }
+    }
+
+    private fun wishlistItem(
+        id: String,
+        authorUid: String,
+        title: String,
+        revision: Long,
+        updatedAt: Long,
+        purchased: Boolean = false,
+        deletedAt: Long? = null,
+    ) = WishlistItemEntity(
+        id = id,
+        coupleId = COUPLE_ID,
+        authorUid = authorUid,
+        ownerPartner = "LYOVA",
+        memberUidsCsv = "owner,partner",
+        title = title,
+        notes = "",
+        link = "",
+        priceHint = "",
+        priority = "MEDIUM",
+        purchased = purchased,
+        revision = revision,
+        createdAt = 100L,
+        updatedAt = updatedAt,
+        deletedAt = deletedAt,
+    )
+
+    private suspend fun enqueueWishlistEvent(
+        dao: OnlyForUsDao,
+        item: WishlistItemEntity,
+        opType: String,
+    ) {
+        val opId = "wish_${item.id}_${item.revision}"
+        val payload = JSONObject().apply {
+            put("opId", opId)
+            put("entityType", YandexDiskSyncEngine.ENTITY_WISHLIST)
+            put("data", JSONObject().apply {
+                put("id", item.id)
+                put("authorUid", item.authorUid)
+                put("ownerPartner", item.ownerPartner)
+                put("memberUids", JSONArray(item.memberUidsCsv.split(",").filter { it.isNotBlank() }))
+                put("title", item.title)
+                put("notes", item.notes)
+                put("link", item.link)
+                put("priceHint", item.priceHint)
+                put("priority", item.priority)
+                put("purchased", item.purchased)
+                put("revision", item.revision)
+                put("createdAt", item.createdAt)
+                put("updatedAt", item.updatedAt)
+                if (item.deletedAt == null) put("deletedAt", JSONObject.NULL) else put("deletedAt", item.deletedAt)
+            })
+        }.toString()
+        dao.enqueueOp(
+            PendingSyncOpEntity(
+                opId = opId,
+                coupleId = COUPLE_ID,
+                entityType = YandexDiskSyncEngine.ENTITY_WISHLIST,
+                entityId = item.id,
+                opType = opType,
+                payloadJson = payload,
+                createdAt = item.updatedAt,
+            ),
+        )
+    }
+
+    private fun engine(
+        context: Context,
+        dao: OnlyForUsDao,
+        sessionStore: YandexSessionStore,
+        api: SharedFakeDiskApi,
+    ) = YandexDiskSyncEngine(
+        appContext = context,
+        dao = dao,
+        diskClient = YandexDiskClient(tokenProvider = { "test-token" }, httpClient = api.client),
+        sessionStore = sessionStore,
+    )
+
     private fun engine(
         context: Context,
         dao: OnlyForUsDao,
@@ -128,6 +282,89 @@ class YandexDiskSyncEngineTest {
         createdAt = 1L,
         updatedAt = 1L,
     )
+
+    private class SharedFakeDiskApi(
+        initialFiles: Map<String, ByteArray> = emptyMap(),
+    ) {
+        private val files = java.util.concurrent.ConcurrentHashMap<String, ByteArray>().apply {
+            putAll(initialFiles)
+        }
+        private val directories = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply {
+            add("disk:/OnlyForUs")
+            add("disk:/OnlyForUs/changes")
+            add("disk:/OnlyForUs/media")
+        }
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val path = request.url.encodedPath
+                val diskPath = request.url.queryParameter("path")
+                when {
+                    request.url.host == "uploader.yandex.net" && request.method == "PUT" -> {
+                        val buffer = Buffer()
+                        request.body?.writeTo(buffer)
+                        files[diskPath.orEmpty()] = buffer.readByteArray()
+                        response(request, 201, "")
+                    }
+                    request.url.host == "download.yandex.net" -> {
+                        val bytes = files[request.url.queryParameter("path")]
+                        if (bytes == null) response(request, 404, """{"error":"NotFoundError"}""")
+                        else response(request, 200, bytes)
+                    }
+                    path.endsWith("/resources/download") -> {
+                        if (files.containsKey(diskPath)) {
+                            val href = "https://download.yandex.net/file?path=" + java.net.URLEncoder.encode(diskPath, "UTF-8")
+                            response(request, 200, """{"href":"$href"}""")
+                        } else response(request, 404, """{"error":"NotFoundError"}""")
+                    }
+                    path.endsWith("/resources/upload") -> {
+                        val href = "https://uploader.yandex.net/upload?path=" + java.net.URLEncoder.encode(diskPath, "UTF-8")
+                        response(request, 200, """{"href":"$href"}""")
+                    }
+                    path.endsWith("/resources") && request.url.queryParameter("limit") == "0" -> {
+                        if (directories.contains(diskPath)) response(request, 200, """{"name":"shared","type":"dir"}""")
+                        else response(request, 404, """{"error":"NotFoundError"}""")
+                    }
+                    path.endsWith("/resources") && request.method == "PUT" -> {
+                        directories.add(diskPath.orEmpty())
+                        response(request, 201, "")
+                    }
+                    path.endsWith("/resources") -> {
+                        val items = JSONArray()
+                        files.keys.filter { it.substringBeforeLast('/') == diskPath }.sorted().forEach { filePath ->
+                            items.put(JSONObject()
+                                .put("name", filePath.substringAfterLast('/'))
+                                .put("path", filePath)
+                                .put("type", "file")
+                                .put("modified", "2026-01-01"))
+                        }
+                        val body = JSONObject().put(
+                            "_embedded",
+                            JSONObject().put("total", items.length()).put("items", items),
+                        ).toString()
+                        response(request, 200, body)
+                    }
+                    else -> response(request, 500, """{"error":"UnexpectedRequest","message":"$path"}""")
+                }
+            }
+            .build()
+
+        fun fileCount(folder: String): Int =
+            files.keys.count { it.substringBeforeLast('/') == folder }
+
+        private fun response(request: Request, code: Int, body: String): Response =
+            response(request, code, body.toByteArray())
+
+        private fun response(request: Request, code: Int, body: ByteArray): Response =
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message("shared fake response")
+                .body(body.toResponseBody())
+                .build()
+    }
 
     private class FakeDiskApi(
         snapshotId: String,
