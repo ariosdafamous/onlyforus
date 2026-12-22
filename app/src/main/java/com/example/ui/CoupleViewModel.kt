@@ -454,6 +454,15 @@ class CoupleViewModel(
         }
     }
 
+    fun setHomePhoto(uri: Uri?) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.setHomePhoto(ready.coupleId, uri)
+                .onSuccess { triggerBackgroundSync(ready.coupleId) }
+                .onFailure { _toastEvents.tryEmit(it.message ?: "Не удалось сохранить фотографию") }
+        }
+    }
+
     fun setPartnerAvatar(partner: Partner, avatarKey: String) {
         val ready = currentReady ?: return
         viewModelScope.launch {
