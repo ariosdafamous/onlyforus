@@ -100,6 +100,10 @@ class CoupleRepository(
         CoupleSyncScheduler.enqueue(appContext, coupleId)
     }
 
+    fun cancelBackgroundSync(coupleId: String) {
+        CoupleSyncScheduler.cancel(appContext, coupleId)
+    }
+
     suspend fun exportBackup(uri: Uri): Result<Unit> = backupManager.exportTo(uri)
 
     suspend fun restoreBackup(uri: Uri): Result<Unit> {
