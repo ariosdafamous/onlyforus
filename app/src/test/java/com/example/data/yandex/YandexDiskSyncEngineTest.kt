@@ -1,14 +1,19 @@
 package com.example.data.yandex
 
 import android.content.Context
+import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.CoupleRepository
+import com.example.data.Partner
+import com.example.data.WishlistPriority
 import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.OnlyForUsDao
 import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
 import com.example.data.local.WishlistItemEntity
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import okio.Buffer
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -20,6 +25,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -161,6 +167,230 @@ class YandexDiskSyncEngineTest {
         }
     }
 
+    @Test
+    fun coupleRepositories_syncWishlistBothWaysWithAllFieldsAndNoResurrection() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
+            assertSyncSuccess(
+                "initial A sync",
+                repositoryA.syncNow(COUPLE_ID),
+            )
+            assertSyncSuccess(
+                "initial B sync",
+                repositoryB.syncNow(COUPLE_ID),
+            )
+
+            assertTrue(
+                repositoryA.addWishlistItem(
+                    coupleId = COUPLE_ID,
+                    memberUids = listOf(OWNER_A, OWNER_B),
+                    owner = Partner.LYOVA,
+                    title = "Книга",
+                    notes = "Первоначальные заметки",
+                    link = "https://example.com/book",
+                    priceHint = "до 2000",
+                    priority = WishlistPriority.NORMAL,
+                ).isSuccess,
+            )
+            val createdOnA = repositoryA.observeWishlistItems(COUPLE_ID).first().single()
+            assertSyncSuccess("A publishes wishlist create", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives wishlist create", repositoryB.syncNow(COUPLE_ID))
+            val receivedOnB = repositoryB.observeWishlistItems(COUPLE_ID).first().single()
+            assertEquals(createdOnA.id, receivedOnB.id)
+            assertEquals("Книга", receivedOnB.title)
+            assertEquals("Первоначальные заметки", receivedOnB.notes)
+            assertEquals("https://example.com/book", receivedOnB.link)
+            assertEquals("до 2000", receivedOnB.priceHint)
+            assertEquals(WishlistPriority.NORMAL.name, receivedOnB.priority)
+            assertEquals(Partner.LYOVA.name, receivedOnB.ownerPartner)
+
+            val editedByB = receivedOnB.copy(
+                ownerPartner = Partner.ULYASHA.name,
+                memberUids = listOf(OWNER_A, OWNER_B),
+                title = "Книга для двоих",
+                notes = "Обновлённые заметки",
+                link = "https://example.com/book-new",
+                priceHint = "до 3000",
+                priority = WishlistPriority.DREAM.name,
+            )
+            assertTrue(repositoryB.updateWishlistItem(COUPLE_ID, editedByB).isSuccess)
+            assertSyncSuccess("B publishes all wishlist field edits", repositoryB.syncNow(COUPLE_ID))
+            assertSyncSuccess("A receives all wishlist field edits", repositoryA.syncNow(COUPLE_ID))
+            val editedOnA = repositoryA.observeWishlistItems(COUPLE_ID).first().single()
+            assertEquals(Partner.ULYASHA.name, editedOnA.ownerPartner)
+            assertEquals("Книга для двоих", editedOnA.title)
+            assertEquals("Обновлённые заметки", editedOnA.notes)
+            assertEquals("https://example.com/book-new", editedOnA.link)
+            assertEquals("до 3000", editedOnA.priceHint)
+            assertEquals(WishlistPriority.DREAM.name, editedOnA.priority)
+
+            assertTrue(repositoryA.toggleWishlistPurchased(COUPLE_ID, editedOnA).isSuccess)
+            assertSyncSuccess("A publishes purchase state", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives purchase state", repositoryB.syncNow(COUPLE_ID))
+            assertTrue(repositoryB.observeWishlistItems(COUPLE_ID).first().single().purchased)
+
+            assertTrue(
+                repositoryB.addWishlistItem(
+                    coupleId = COUPLE_ID,
+                    memberUids = listOf(OWNER_A, OWNER_B),
+                    owner = Partner.ULYASHA,
+                    title = "Настольная игра",
+                    notes = "Добавлено со второго устройства",
+                    link = "",
+                    priceHint = "",
+                    priority = WishlistPriority.HIGH,
+                ).isSuccess,
+            )
+            val createdOnB = repositoryB.observeWishlistItems(COUPLE_ID).first()
+                .single { it.title == "Настольная игра" }
+            assertSyncSuccess("B publishes second wishlist create", repositoryB.syncNow(COUPLE_ID))
+            assertSyncSuccess("A receives second wishlist create", repositoryA.syncNow(COUPLE_ID))
+            assertTrue(repositoryA.observeWishlistItems(COUPLE_ID).first().any { it.id == createdOnB.id })
+
+            assertTrue(repositoryA.deleteWishlistItem(COUPLE_ID, createdOnA.id).isSuccess)
+            assertSyncSuccess("A publishes wishlist tombstone", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives wishlist tombstone", repositoryB.syncNow(COUPLE_ID))
+            assertFalse(repositoryB.observeWishlistItems(COUPLE_ID).first().any { it.id == createdOnA.id })
+            assertTrue((daoB.getWishlistItemById(createdOnA.id)?.deletedAt ?: 0L) > 0L)
+
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/000_stale_wishlist.json",
+                wishlistEvent(createdOnA, "stale-wishlist-replay").toByteArray(),
+            )
+            assertSyncSuccess("B replays after delete", repositoryB.syncNow(COUPLE_ID))
+            assertSyncSuccess("A replays after delete", repositoryA.syncNow(COUPLE_ID))
+            assertFalse(repositoryA.observeWishlistItems(COUPLE_ID).first().any { it.id == createdOnA.id })
+            assertFalse(repositoryB.observeWishlistItems(COUPLE_ID).first().any { it.id == createdOnA.id })
+            assertEquals(6, remote.fileCount("$SHARED_ROOT/changes"))
+        }
+    }
+
+    @Test
+    fun coupleRepository_keepsWishlistOutboxAcrossUploadFailureAndRetriesAfterRecovery() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, _, remote ->
+            assertTrue(
+                repositoryA.addWishlistItem(
+                    coupleId = COUPLE_ID,
+                    memberUids = listOf(OWNER_A, OWNER_B),
+                    owner = Partner.LYOVA,
+                    title = "Ожидает сети",
+                    notes = "Не потерять",
+                    link = "",
+                    priceHint = "",
+                    priority = WishlistPriority.HIGH,
+                ).isSuccess,
+            )
+            val item = repositoryA.observeWishlistItems(COUPLE_ID).first().single()
+            remote.failApiRequests = true
+            assertTrue(repositoryA.syncNow(COUPLE_ID).isFailure)
+            assertEquals(item.id, daoA.getPendingOps(COUPLE_ID).single().entityId)
+            assertEquals("Ожидает сети", repositoryA.observeWishlistItems(COUPLE_ID).first().single().title)
+
+            remote.failApiRequests = false
+            remote.failUploads = true
+
+            assertTrue(repositoryA.syncNow(COUPLE_ID).isFailure)
+            val pending = daoA.getPendingOps(COUPLE_ID).single()
+            assertTrue(pending.retryCount > 0)
+            assertEquals(item.id, pending.entityId)
+            assertEquals("Ожидает сети", repositoryA.observeWishlistItems(COUPLE_ID).first().single().title)
+
+            remote.failUploads = false
+            assertSyncSuccess("A retries after network recovery", repositoryA.syncNow(COUPLE_ID))
+            assertTrue(daoA.getPendingOps(COUPLE_ID).isEmpty())
+            assertSyncSuccess("B receives retried item", repositoryB.syncNow(COUPLE_ID))
+            assertEquals("Не потерять", repositoryB.observeWishlistItems(COUPLE_ID).first().single().notes)
+        }
+    }
+
+    @Test
+    fun coupleRepositories_syncHomePhotoReplaceDeleteAndRetryEndToEnd() = runBlocking {
+        withTwoRepositories { context, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
+            val firstPhoto = File(context.cacheDir, "home-a-${System.nanoTime()}.jpg").apply {
+                writeBytes(byteArrayOf(1, 2, 3, 4))
+            }
+            assertTrue(repositoryA.setHomePhoto(COUPLE_ID, Uri.fromFile(firstPhoto)).isSuccess)
+            val aLocalAfterPick = daoA.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(1L, aLocalAfterPick.homePhotoRevision)
+            assertEquals(OWNER_A, aLocalAfterPick.homePhotoAuthorUid)
+            val firstRemoteName = aLocalAfterPick.homePhotoRemoteName!!
+
+            assertSyncSuccess("A uploads first home photo", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives first home photo", repositoryB.syncNow(COUPLE_ID))
+            val firstOnB = daoB.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(firstRemoteName, firstOnB.homePhotoRemoteName)
+            assertEquals(firstPhoto.readBytes().toList(), File(firstOnB.homePhotoLocalPath!!).readBytes().toList())
+            assertEquals(firstOnB.homePhotoLocalPath, repositoryB.observeCoupleSpace(COUPLE_ID).first()!!.homePhotoLocalPath)
+
+            val replacement = File(context.cacheDir, "home-b-${System.nanoTime()}.jpg").apply {
+                writeBytes(byteArrayOf(9, 8, 7, 6, 5))
+            }
+            assertTrue(repositoryB.setHomePhoto(COUPLE_ID, Uri.fromFile(replacement)).isSuccess)
+            val bLocalAfterPick = daoB.getCoupleSpace(COUPLE_ID)!!
+            val replacementName = bLocalAfterPick.homePhotoRemoteName!!
+            assertTrue(firstRemoteName != replacementName)
+            assertSyncSuccess("B uploads replacement home photo", repositoryB.syncNow(COUPLE_ID))
+            assertSyncSuccess("A receives replacement home photo", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(replacementName, daoA.getCoupleSpace(COUPLE_ID)!!.homePhotoRemoteName)
+            assertEquals(replacement.readBytes().toList(), File(daoA.getCoupleSpace(COUPLE_ID)!!.homePhotoLocalPath!!).readBytes().toList())
+
+            val staleSnapshot = YandexDiskSyncEngine.serializeCoupleSnapshot(aLocalAfterPick)
+            remote.replaceFile("$SHARED_ROOT/couple.json", staleSnapshot.toByteArray())
+            assertSyncSuccess("A repairs stale photo snapshot", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(replacementName, daoA.getCoupleSpace(COUPLE_ID)!!.homePhotoRemoteName)
+            assertSyncSuccess("B does not restore stale home photo", repositoryB.syncNow(COUPLE_ID))
+            assertEquals(replacementName, daoB.getCoupleSpace(COUPLE_ID)!!.homePhotoRemoteName)
+
+            assertTrue(repositoryA.setHomePhoto(COUPLE_ID, null).isSuccess)
+            assertSyncSuccess("A uploads photo deletion", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives photo deletion", repositoryB.syncNow(COUPLE_ID))
+            val deletedOnA = daoA.getCoupleSpace(COUPLE_ID)!!
+            val deletedOnB = daoB.getCoupleSpace(COUPLE_ID)!!
+            assertNull(deletedOnA.homePhotoRemoteName)
+            assertNull(deletedOnA.homePhotoLocalPath)
+            assertNotNull(deletedOnA.homePhotoDeletedAt)
+            assertNull(deletedOnB.homePhotoRemoteName)
+            assertNull(deletedOnB.homePhotoLocalPath)
+            assertEquals(deletedOnA.homePhotoRevision, deletedOnB.homePhotoRevision)
+            assertEquals(2, remote.fileCount("$SHARED_ROOT/media"))
+        }
+    }
+
+    @Test
+    fun coupleRepositories_preserveHomePhotoAndOutboxOnFailureAndResolveOfflineConflictDeterministically() = runBlocking {
+        withTwoRepositories { context, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
+            val photoA = File(context.cacheDir, "offline-a-${System.nanoTime()}.jpg").apply {
+                writeBytes(byteArrayOf(11, 12, 13))
+            }
+            val photoB = File(context.cacheDir, "offline-b-${System.nanoTime()}.jpg").apply {
+                writeBytes(byteArrayOf(21, 22, 23))
+            }
+            assertTrue(repositoryA.setHomePhoto(COUPLE_ID, Uri.fromFile(photoA)).isSuccess)
+            assertTrue(repositoryB.setHomePhoto(COUPLE_ID, Uri.fromFile(photoB)).isSuccess)
+            val localNameA = daoA.getCoupleSpace(COUPLE_ID)!!.homePhotoRemoteName!!
+            val localNameB = daoB.getCoupleSpace(COUPLE_ID)!!.homePhotoRemoteName!!
+
+            remote.failUploads = true
+            assertTrue(repositoryA.syncNow(COUPLE_ID).isFailure)
+            assertTrue(daoA.getCoupleSpace(COUPLE_ID)!!.homePhotoLocalPath?.let(::File)?.isFile == true)
+            assertEquals(1, daoA.getPendingOps(COUPLE_ID).size)
+
+            remote.failUploads = false
+            assertSyncSuccess("A publishes offline photo", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B publishes offline photo conflict", repositoryB.syncNow(COUPLE_ID))
+            assertSyncSuccess("A merges conflict", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B merges conflict", repositoryB.syncNow(COUPLE_ID))
+
+            val expectedAuthor = maxOf(OWNER_A, OWNER_B)
+            val expectedName = if (expectedAuthor == OWNER_A) localNameA else localNameB
+            assertEquals(expectedAuthor, daoA.getCoupleSpace(COUPLE_ID)!!.homePhotoAuthorUid)
+            assertEquals(expectedAuthor, daoB.getCoupleSpace(COUPLE_ID)!!.homePhotoAuthorUid)
+            assertEquals(expectedName, daoA.getCoupleSpace(COUPLE_ID)!!.homePhotoRemoteName)
+            assertEquals(expectedName, daoB.getCoupleSpace(COUPLE_ID)!!.homePhotoRemoteName)
+            assertEquals(0, daoA.getPendingOps(COUPLE_ID).size)
+            assertEquals(0, daoB.getPendingOps(COUPLE_ID).size)
+        }
+    }
+
 
     private fun assertSyncSuccess(label: String, result: Result<Unit>) {
         val error = result.exceptionOrNull()
@@ -202,26 +432,7 @@ class YandexDiskSyncEngineTest {
         opType: String,
     ) {
         val opId = "wish_${item.id}_${item.revision}"
-        val payload = JSONObject().apply {
-            put("opId", opId)
-            put("entityType", YandexDiskSyncEngine.ENTITY_WISHLIST)
-            put("data", JSONObject().apply {
-                put("id", item.id)
-                put("authorUid", item.authorUid)
-                put("ownerPartner", item.ownerPartner)
-                put("memberUids", JSONArray(item.memberUidsCsv.split(",").filter { it.isNotBlank() }))
-                put("title", item.title)
-                put("notes", item.notes)
-                put("link", item.link)
-                put("priceHint", item.priceHint)
-                put("priority", item.priority)
-                put("purchased", item.purchased)
-                put("revision", item.revision)
-                put("createdAt", item.createdAt)
-                put("updatedAt", item.updatedAt)
-                if (item.deletedAt == null) put("deletedAt", JSONObject.NULL) else put("deletedAt", item.deletedAt)
-            })
-        }.toString()
+        val payload = wishlistEvent(item.toDoc(), opId)
         dao.enqueueOp(
             PendingSyncOpEntity(
                 opId = opId,
@@ -234,6 +445,28 @@ class YandexDiskSyncEngineTest {
             ),
         )
     }
+
+    private fun wishlistEvent(item: com.example.data.WishlistItemDoc, opId: String): String =
+        JSONObject().apply {
+            put("opId", opId)
+            put("entityType", YandexDiskSyncEngine.ENTITY_WISHLIST)
+            put("data", JSONObject().apply {
+                put("id", item.id)
+                put("authorUid", item.authorUid)
+                put("ownerPartner", item.ownerPartner)
+                put("memberUids", JSONArray(item.memberUids))
+                put("title", item.title)
+                put("notes", item.notes)
+                put("link", item.link)
+                put("priceHint", item.priceHint)
+                put("priority", item.priority)
+                put("purchased", item.purchased)
+                put("revision", item.revision)
+                put("createdAt", item.createdAt)
+                put("updatedAt", item.updatedAt)
+                if (item.deletedAt == null) put("deletedAt", JSONObject.NULL) else put("deletedAt", item.deletedAt)
+            })
+        }.toString()
 
     private fun engine(
         context: Context,
@@ -274,6 +507,69 @@ class YandexDiskSyncEngineTest {
         }
     }
 
+    private suspend fun withTwoRepositories(
+        block: suspend (
+            Context,
+            OnlyForUsDatabase,
+            OnlyForUsDatabase,
+            CoupleRepository,
+            CoupleRepository,
+            OnlyForUsDao,
+            OnlyForUsDao,
+            SharedFakeDiskApi,
+        ) -> Unit,
+    ) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val databaseA = Room.inMemoryDatabaseBuilder(context, OnlyForUsDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val databaseB = Room.inMemoryDatabaseBuilder(context, OnlyForUsDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val daoA = databaseA.dao()
+            val daoB = databaseB.dao()
+            val sharedSpace = couple().copy(
+                ownerUid = OWNER_A,
+                memberUidsCsv = "$OWNER_A,$OWNER_B",
+            )
+            daoA.upsertCoupleSpace(sharedSpace)
+            daoB.upsertCoupleSpace(sharedSpace)
+            val remote = SharedFakeDiskApi(
+                initialFiles = mapOf(
+                    "$SHARED_ROOT/couple.json" to
+                        YandexDiskSyncEngine.serializeCoupleSnapshot(sharedSpace).toByteArray(),
+                ),
+            )
+            val sessionA = YandexSessionStore(context).apply { setSharedFolderPath(SHARED_ROOT) }
+            val sessionB = YandexSessionStore(context).apply { setSharedFolderPath(SHARED_ROOT) }
+            val clientA = YandexDiskClient(tokenProvider = { "test-token" }, httpClient = remote.client)
+            val clientB = YandexDiskClient(tokenProvider = { "test-token" }, httpClient = remote.client)
+            val repositoryA = CoupleRepository(
+                appContext = context,
+                dao = daoA,
+                sessionStore = sessionA,
+                currentUserId = OWNER_A,
+                database = databaseA,
+                diskClient = clientA,
+                backgroundSyncEnqueuer = {},
+            )
+            val repositoryB = CoupleRepository(
+                appContext = context,
+                dao = daoB,
+                sessionStore = sessionB,
+                currentUserId = OWNER_B,
+                database = databaseB,
+                diskClient = clientB,
+                backgroundSyncEnqueuer = {},
+            )
+            block(context, databaseA, databaseB, repositoryA, repositoryB, daoA, daoB, remote)
+        } finally {
+            databaseA.close()
+            databaseB.close()
+        }
+    }
+
     private fun couple() = CoupleSpaceEntity(
         id = COUPLE_ID,
         ownerUid = "owner",
@@ -297,6 +593,12 @@ class YandexDiskSyncEngineTest {
     private class SharedFakeDiskApi(
         initialFiles: Map<String, ByteArray> = emptyMap(),
     ) {
+        @Volatile
+        var failUploads: Boolean = false
+
+        @Volatile
+        var failApiRequests: Boolean = false
+
         private val files = java.util.concurrent.ConcurrentHashMap<String, ByteArray>().apply {
             putAll(initialFiles)
         }
@@ -312,11 +614,17 @@ class YandexDiskSyncEngineTest {
                 val path = request.url.encodedPath
                 val diskPath = request.url.queryParameter("path")
                 when {
+                    failApiRequests && request.url.host == "cloud-api.yandex.net" ->
+                        response(request, 503, """{"error":"ServiceUnavailableError","message":"temporary failure"}""")
                     request.url.host == "uploader.yandex.net" && request.method == "PUT" -> {
-                        val buffer = Buffer()
-                        request.body?.writeTo(buffer)
-                        files[diskPath.orEmpty()] = buffer.readByteArray()
-                        response(request, 201, "")
+                        if (failUploads) {
+                            response(request, 503, """{"error":"ServiceUnavailableError","message":"temporary failure"}""")
+                        } else {
+                            val buffer = Buffer()
+                            request.body?.writeTo(buffer)
+                            files[diskPath.orEmpty()] = buffer.readByteArray()
+                            response(request, 201, "")
+                        }
                     }
                     request.url.host == "download.yandex.net" -> {
                         val bytes = files[request.url.queryParameter("path")]
@@ -363,6 +671,10 @@ class YandexDiskSyncEngineTest {
 
         fun fileCount(folder: String): Int =
             files.keys.count { it.substringBeforeLast('/') == folder }
+
+        fun replaceFile(path: String, bytes: ByteArray) {
+            files[path] = bytes
+        }
 
         private fun response(request: Request, code: Int, body: String): Response =
             response(request, code, body.toByteArray())
@@ -447,6 +759,8 @@ class YandexDiskSyncEngineTest {
 
     private companion object {
         const val COUPLE_ID = "couple-a"
+        const val OWNER_A = "owner-a"
+        const val OWNER_B = "owner-b"
         const val SHARED_ROOT = "disk:/onlyforus/onlyforuscloud"
     }
 }
