@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,9 +51,11 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.MoodType
+import com.example.data.PartnerAvatars
 import com.example.data.NotePaperTint
 import com.example.data.Partner
 import com.example.ui.theme.NoteBlush
@@ -64,6 +67,8 @@ import com.example.ui.theme.NotePeachDark
 import com.example.ui.theme.NoteSage
 import com.example.ui.theme.NoteSageDark
 
+val LocalPartnerAvatarKeys = staticCompositionLocalOf<Map<Partner, String>> { emptyMap() }
+
 @Composable
 fun PartnerAvatar(
     partner: Partner,
@@ -71,6 +76,7 @@ fun PartnerAvatar(
     modifier: Modifier = Modifier,
     ringColor: Color? = null,
     ringWidth: Dp = 2.dp,
+    avatarKey: String? = null,
 ) {
     val drawableRes = when (partner) {
         Partner.LYOVA -> R.drawable.img_avatar_lyova
@@ -80,6 +86,9 @@ fun PartnerAvatar(
         Partner.LYOVA -> stringResource(R.string.cd_avatar_lyova)
         Partner.ULYASHA -> stringResource(R.string.cd_avatar_ulyasha)
     }
+    val selectedKey = PartnerAvatars.sanitizeKey(
+        avatarKey ?: LocalPartnerAvatarKeys.current[partner],
+    )
 
     Box(
         modifier = modifier
@@ -93,13 +102,22 @@ fun PartnerAvatar(
                 },
             )
             .background(MaterialTheme.colorScheme.surfaceContainerLow),
+        contentAlignment = Alignment.Center,
     ) {
-        Image(
-            painter = painterResource(drawableRes),
-            contentDescription = contentDesc,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (selectedKey == "default") {
+            Image(
+                painter = painterResource(drawableRes),
+                contentDescription = contentDesc,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                text = PartnerAvatars.emojiFor(selectedKey),
+                fontSize = (size.value * 0.52f).sp,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
