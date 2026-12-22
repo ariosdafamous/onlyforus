@@ -143,6 +143,19 @@ jobs:
             echo "__OFU_EOF__"
           } >> "$GITHUB_ENV"
 
+      - name: Create temporary debug keystore
+        if: github.event_name == 'pull_request'
+        run: |
+          keytool -genkeypair -noprompt \
+            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
       - name: Test, lint, and build PR debug APK
         if: github.event_name == 'pull_request'
         run: |
@@ -174,9 +187,13 @@ jobs:
             exit 1
           fi
 
-      - name: Cleanup keystore
+      - name: Cleanup release keystore
         if: always() && github.event_name != 'pull_request'
         run: rm -f "$GITHUB_WORKSPACE/onlyforus-release.jks"
+
+      - name: Cleanup temporary debug keystore
+        if: always() && github.event_name == 'pull_request'
+        run: rm -f "$GITHUB_WORKSPACE/debug.keystore"
 
       - name: Upload PR Debug APK
         if: github.event_name == 'pull_request'
