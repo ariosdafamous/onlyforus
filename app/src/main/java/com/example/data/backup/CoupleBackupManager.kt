@@ -15,6 +15,7 @@ import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import java.util.UUID
 
 /**
  * Portable, versioned backup of app-owned Room tables and locally cached memory photos.
@@ -157,6 +158,7 @@ class CoupleBackupManager(
     suspend fun restoreFrom(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         val stagedMedia = linkedMapOf<String, File>()
         val stagingDir = File(context.cacheDir, "backup_restore_${System.currentTimeMillis()}")
+        var restoredMediaDir: File? = null
         try {
             stagingDir.mkdirs()
             var manifest: JSONObject? = null
@@ -206,12 +208,15 @@ class CoupleBackupManager(
                 "В резервной копии отсутствуют обязательные таблицы"
             }
 
+            // Restore into a unique directory. Never overwrite media files that the
+            // currently active database may still reference if the DB transaction fails.
+            val mediaDirectory = File(context.filesDir, "restored_media_" + UUID.randomUUID().toString())
+            restoredMediaDir = mediaDirectory
+            require(mediaDirectory.mkdirs()) { "Не удалось подготовить папку для восстановления фотографий" }
             val restoredMediaPaths = linkedMapOf<String, String>()
             stagedMedia.forEach { (remoteName, staged) ->
-                val directory = if (remoteName.startsWith("home_")) "home_photo" else "memories"
-                val targetDir = File(context.filesDir, directory).apply { mkdirs() }
-                val destination = File(targetDir, remoteName)
-                staged.copyTo(destination, overwrite = true)
+                val destination = File(mediaDirectory, remoteName)
+                staged.copyTo(destination, overwrite = false)
                 restoredMediaPaths[remoteName] = destination.absolutePath
             }
 
@@ -257,6 +262,7 @@ class CoupleBackupManager(
             Result.success(Unit)
         } catch (error: Exception) {
             stagingDir.deleteRecursively()
+            restoredMediaDir?.deleteRecursively()
             Result.failure(error)
         }
     }
