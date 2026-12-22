@@ -2,6 +2,7 @@ package com.example.data.backup
 
 import android.content.Context
 import android.net.Uri
+import android.system.Os
 import android.util.Base64
 import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -13,8 +14,6 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -249,22 +248,13 @@ class CoupleBackupManager(
 
                     staged.copyTo(installFile, overwrite = false)
                     if (rollbackFile != null) {
-                        Files.move(
-                            destination.toPath(),
-                            rollbackFile.toPath(),
-                            StandardCopyOption.ATOMIC_MOVE,
-                        )
+                        Os.rename(destination.absolutePath, rollbackFile.absolutePath)
                     }
                     try {
-                        Files.move(
-                            installFile.toPath(),
-                            destination.toPath(),
-                            StandardCopyOption.ATOMIC_MOVE,
-                            StandardCopyOption.REPLACE_EXISTING,
-                        )
+                        Os.rename(installFile.absolutePath, destination.absolutePath)
                     } catch (error: Exception) {
                         rollbackFile?.let {
-                            Files.move(it.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                            Os.rename(it.absolutePath, destination.absolutePath)
                         }
                         installFile.delete()
                         throw error
@@ -334,11 +324,9 @@ class CoupleBackupManager(
         installedMedia.asReversed().forEach { restore ->
             val rollbackSucceeded = runCatching {
                 if (restore.rollbackFile?.isFile == true) {
-                    Files.move(
-                        restore.rollbackFile.toPath(),
-                        restore.destination.toPath(),
-                        StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING,
+                    Os.rename(
+                        restore.rollbackFile.absolutePath,
+                        restore.destination.absolutePath,
                     )
                 } else {
                     restore.destination.delete()
