@@ -26,7 +26,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Read app version
         id: app_version
@@ -43,6 +43,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          # Allow cache writes for same-repository PRs; keep fork PRs read-only.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          # Optional secret enables encrypted Configuration Cache reuse between runs.
+          cache-encryption-key: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
 
       - name: Install Android SDK
         run: |
@@ -64,6 +72,7 @@ jobs:
           fi
 
       - name: Decode release keystore
+        if: github.event_name == 'push'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -140,11 +149,13 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Run unit tests and Android lint
+        if: github.event_name != 'push'
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest lintDebug --no-configuration-cache
+          ./gradlew --build-cache --configuration-cache testDebugUnitTest lintDebug
 
-      - name: Build signed release APK
+      - name: Test, lint, and build signed release APK
+        if: github.event_name == 'push'
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/onlyforus-release.jks
           STORE_PASSWORD: ${{ env.CLEAN_STORE_PASS }}
@@ -152,9 +163,10 @@ jobs:
           KEY_ALIAS: ${{ env.CLEAN_ALIAS }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-configuration-cache
+          ./gradlew --build-cache --configuration-cache testDebugUnitTest lintDebug assembleRelease
 
       - name: Verify APK signing SHA-256
+        if: github.event_name == 'push'
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
           APKSIGNER="$ANDROID_HOME/build-tools/37.0.0/apksigner"
@@ -167,12 +179,13 @@ jobs:
             exit 1
           fi
 
-      - name: Cleanup keystore
-        if: always()
+      - name: Cleanup release keystore
+        if: always() && github.event_name == 'push'
         run: rm -f "$GITHUB_WORKSPACE/onlyforus-release.jks"
 
       - name: Upload Release APK
-        uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
         with:
           name: OnlyForUs-Release-APK
           path: app/build/outputs/apk/release/app-release.apk
@@ -188,10 +201,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download signed APK artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: OnlyForUs-Release-APK
           path: dist
@@ -217,7 +230,7 @@ jobs:
         run: mv dist/app-release.apk "dist/OnlyForUs-${APP_VERSION}.apk"
 
       - name: Publish versioned release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.build.outputs.version_name }}
           name: OnlyForUs ${{ needs.build.outputs.version_name }}
