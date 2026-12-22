@@ -70,12 +70,16 @@ class YandexDiskSyncEngine(
                 val pending = dao.getPendingOps(coupleId)
                 for (op in pending) {
                     try {
-                        if (!op.photoLocalPath.isNullOrBlank() && !op.photoRemoteName.isNullOrBlank()) {
+                        if (!op.photoRemoteName.isNullOrBlank()) {
                             val safeName = sanitizeMediaName(op.photoRemoteName)
-                            val localFile = File(op.photoLocalPath)
-                            if (safeName != null && localFile.exists()) {
-                                diskClient.uploadFile("$mediaDir/$safeName", localFile)
+                                ?: error("Недопустимое имя фотографии в очереди синхронизации")
+                            val localPath = op.photoLocalPath
+                                ?: error("Для фотографии $safeName отсутствует локальный файл. Запись оставлена в очереди.")
+                            val localFile = File(localPath)
+                            check(localFile.isFile) {
+                                "Локальная фотография $safeName не найдена. Запись оставлена в очереди."
                             }
+                            diskClient.uploadFile("$mediaDir/$safeName", localFile)
                         }
                         val fileName = "${op.createdAt}_${sanitizeSegment(op.opId)}.json"
                         diskClient.uploadText("$changesDir/$fileName", op.payloadJson)
