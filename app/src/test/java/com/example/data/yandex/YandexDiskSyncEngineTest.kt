@@ -102,10 +102,10 @@ class YandexDiskSyncEngineTest {
 
             val remote = SharedFakeDiskApi(
                 initialFiles = mapOf(
-                    "disk:/OnlyForUs/couple.json" to YandexDiskSyncEngine.serializeCoupleSnapshot(sharedSpace).toByteArray(),
+                    "$SHARED_ROOT/couple.json" to YandexDiskSyncEngine.serializeCoupleSnapshot(sharedSpace).toByteArray(),
                 ),
             )
-            val sessionA = YandexSessionStore(context).apply { setSharedFolderPath("disk:/OnlyForUs") }
+            val sessionA = YandexSessionStore(context).apply { setSharedFolderPath(SHARED_ROOT) }
             val sessionB = YandexSessionStore(context).apply { setSharedFolderPath("disk:/OnlyForUs") }
             val engineA = engine(context, daoA, sessionA, remote)
             val engineB = engine(context, daoB, sessionB, remote)
@@ -154,7 +154,7 @@ class YandexDiskSyncEngineTest {
             // Replaying the same immutable events must not duplicate or resurrect the item.
             assertSyncSuccess("client A idempotent replay", engineA.syncCoupleSpace(COUPLE_ID))
             assertEquals(300L, daoA.getWishlistItemById(created.id)?.deletedAt)
-            assertEquals(3, remote.fileCount("disk:/OnlyForUs/changes"))
+            assertEquals(3, remote.fileCount("$SHARED_ROOT/changes"))
         } finally {
             databaseA.close()
             databaseB.close()
@@ -301,9 +301,9 @@ class YandexDiskSyncEngineTest {
             putAll(initialFiles)
         }
         private val directories = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply {
-            add("disk:/OnlyForUs")
-            add("disk:/OnlyForUs/changes")
-            add("disk:/OnlyForUs/media")
+            add(SHARED_ROOT)
+            add("$SHARED_ROOT/changes")
+            add("$SHARED_ROOT/media")
         }
 
         val client = OkHttpClient.Builder()
@@ -447,5 +447,6 @@ class YandexDiskSyncEngineTest {
 
     private companion object {
         const val COUPLE_ID = "couple-a"
+        const val SHARED_ROOT = "disk:/onlyforus/onlyforuscloud"
     }
 }
