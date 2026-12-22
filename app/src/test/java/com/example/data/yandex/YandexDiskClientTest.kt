@@ -134,8 +134,27 @@ class YandexDiskClientTest {
             )
 
             assertTrue(client(fake).downloadFile("disk:/photo.jpg", destination))
-            assertEquals("new photo", destination.readText())
-            assertEquals(1, directory.listFiles()?.size)
+            assertEquals("Downloaded bytes must replace the old photo", "new photo", destination.readText())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadFile_removesTemporaryFileAfterReplacement() = runBlocking {
+        val directory = File(
+            System.getProperty("java.io.tmpdir"),
+            "onlyforus-download-${UUID.randomUUID()}",
+        ).apply { mkdirs() }
+        try {
+            val destination = File(directory, "photo.jpg").apply { writeText("old photo") }
+            val fake = FakeHttpClient(
+                response(200, """{"href":"https://downloader.yandex.net/download/photo"}"""),
+                response(200, "new photo"),
+            )
+
+            assertTrue(client(fake).downloadFile("disk:/photo.jpg", destination))
+            assertEquals("Only the destination file should remain", 1, directory.listFiles()?.size)
         } finally {
             directory.deleteRecursively()
         }
