@@ -1,6 +1,7 @@
 package com.example.data.yandex
 
 import android.content.Context
+import android.util.Log
 import com.example.data.OperationType
 import com.example.data.PartnerAvatars
 import com.example.data.friendlyNetworkError
@@ -48,6 +49,7 @@ class YandexDiskSyncEngine(
 ) {
     private val syncMutex = processSyncMutex
     private val safeFileRegex = Regex("^[A-Za-z0-9._-]{4,120}$")
+    @Volatile private var lastFolderDiscoveryDiagnostic: String = "Проверка ещё не выполнялась"
 
     suspend fun syncCoupleSpace(coupleId: String): Result<Unit> = syncMutex.withLock {
         withContext(Dispatchers.IO) {
@@ -74,7 +76,8 @@ class YandexDiskSyncEngine(
                     }
                 }
                 check(initialSnapshot != null) {
-                    "Не удалось найти общую папку OnlyForUs с кодом этой пары. Проверьте, что приглашение Яндекс Диска принято."
+                    "Не удалось найти общую папку OnlyForUs с кодом этой пары. " +
+                        "Диагностика API: $lastFolderDiscoveryDiagnostic"
                 }
                 currentStep = "verifyCoupleSnapshot"
                 val initialJson = JSONObject(initialSnapshot)
@@ -246,35 +249,79 @@ class YandexDiskSyncEngine(
             "disk:/onlyforuscloud",
             "disk:/onlyforus/onlyforuscloud",
         )
+        val diagnostics = mutableListOf<String>()
 
-        for (candidate in candidates) {
-            if (!diskClient.folderExists(candidate)) continue
-            val snapshot = diskClient.downloadText("$candidate/couple.json") ?: continue
-            val remoteId = runCatching { JSONObject(snapshot).optString("id") }.getOrNull()
-            if (remoteId.equals(coupleId, ignoreCase = true)) return@withContext candidate
-        }
-
-        val rootItems = diskClient.listFiles("disk:/")
-        for (item in rootItems.filter { it.type == "dir" }) {
-            when (item.name.lowercase()) {
-                "onlyforuscloud" -> candidates.add(YandexSessionStore.normalizeDiskFolderPath(item.path))
-                "onlyforus" -> {
-                    val parentPath = YandexSessionStore.normalizeDiskFolderPath(item.path)
-                    diskClient.listFiles(parentPath)
-                        .filter { it.type == "dir" && it.name.equals("onlyforuscloud", ignoreCase = true) }
-                        .forEach { child ->
-                            candidates.add(YandexSessionStore.normalizeDiskFolderPath(child.path))
-                        }
+        suspend fun inspectCandidate(candidate: String): String? {
+            return try {
+                val exists = diskClient.folderExists(candidate)
+                if (!exists) {
+                    diagnostics += "$candidate: папка не найдена (404)"
+                    return null
                 }
+                val snapshot = diskClient.downloadText("$candidate/couple.json")
+                if (snapshot == null) {
+                    diagnostics += "$candidate: couple.json не найден (404)"
+                    return null
+                }
+                val remoteId = runCatching { JSONObject(snapshot).optString("id") }.getOrNull()
+                val matches = remoteId.equals(coupleId, ignoreCase = true)
+                diagnostics += "$candidate: couple.json прочитан, ID ${if (matches) "совпадает" else "не совпадает/пустой"}"
+                if (matches) candidate else null
+            } catch (e: Exception) {
+                val detail = if (e is com.example.data.SyncApiException) {
+                    "HTTP ${e.httpCode} (${e.errorCode ?: "unknown"})"
+                } else {
+                    e.javaClass.simpleName
+                }
+                diagnostics += "$candidate: ошибка $detail"
+                null
             }
         }
 
-        for (candidate in candidates) {
-            if (!diskClient.folderExists(candidate)) continue
-            val snapshot = diskClient.downloadText("$candidate/couple.json") ?: continue
-            val remoteId = runCatching { JSONObject(snapshot).optString("id") }.getOrNull()
-            if (remoteId.equals(coupleId, ignoreCase = true)) return@withContext candidate
+        for (candidate in candidates.toList()) {
+            val found = inspectCandidate(candidate)
+            if (found != null) {
+                lastFolderDiscoveryDiagnostic = "найдена папка $found"
+                return@withContext found
+            }
         }
+
+        try {
+            val rootItems = diskClient.listFiles("disk:/")
+            val directories = rootItems.filter { it.type == "dir" }
+            diagnostics += "корень disk:/ доступен, папок: ${directories.size}"
+            directories.forEach { item ->
+                diagnostics += "корень: ${item.name} (${item.path})"
+                if (item.name.equals("onlyforus", ignoreCase = true)) {
+                    val children = diskClient.listFiles(item.path)
+                    diagnostics += "${item.path}: вложенных элементов ${children.size}"
+                    children.filter { it.type == "dir" }.forEach { child ->
+                        if (child.name.equals("onlyforuscloud", ignoreCase = true)) {
+                            candidates.add(YandexSessionStore.normalizeDiskFolderPath(child.path))
+                        }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            val detail = if (e is com.example.data.SyncApiException) {
+                "HTTP ${e.httpCode} (${e.errorCode ?: "unknown"})"
+            } else {
+                e.javaClass.simpleName
+            }
+            diagnostics += "список корня disk:/: ошибка $detail"
+        }
+
+        for (candidate in candidates) {
+            val found = inspectCandidate(candidate)
+            if (found != null) {
+                lastFolderDiscoveryDiagnostic = "найдена папка $found"
+                return@withContext found
+            }
+        }
+
+        lastFolderDiscoveryDiagnostic = diagnostics.take(12).joinToString("; ")
+            .ifBlank { "API не вернул ни одной записи о папке" }
+        Log.w(TAG, "Shared-folder discovery: $lastFolderDiscoveryDiagnostic")
         null
     }
 
