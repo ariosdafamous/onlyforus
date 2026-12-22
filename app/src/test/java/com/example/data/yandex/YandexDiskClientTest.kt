@@ -134,7 +134,8 @@ class YandexDiskClientTest {
             )
 
             assertTrue(client(fake).downloadFile("disk:/photo.jpg", destination))
-            assertEquals("Downloaded bytes must replace the old photo", "new photo", destination.readText())
+            val actualContent = destination.readText()
+            assertEquals("Downloaded bytes must replace the old photo; actual content: <$actualContent>", "new photo", actualContent)
         } finally {
             directory.deleteRecursively()
         }
