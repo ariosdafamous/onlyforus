@@ -44,6 +44,9 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Install Android SDK
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
@@ -139,12 +142,7 @@ jobs:
             echo "__OFU_EOF__"
           } >> "$GITHUB_ENV"
 
-      - name: Run unit tests and Android lint
-        run: |
-          chmod +x gradlew
-          ./gradlew testDebugUnitTest lintDebug --no-configuration-cache
-
-      - name: Build signed release APK
+      - name: Test, lint, and build signed release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/onlyforus-release.jks
           STORE_PASSWORD: ${{ env.CLEAN_STORE_PASS }}
@@ -152,7 +150,7 @@ jobs:
           KEY_ALIAS: ${{ env.CLEAN_ALIAS }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-configuration-cache
+          ./gradlew --build-cache --configuration-cache testDebugUnitTest lintDebug assembleRelease
 
       - name: Verify APK signing SHA-256
         run: |
