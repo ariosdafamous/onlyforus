@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -20,8 +21,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PendingSyncOpEntity::class,
         ProcessedEventEntity::class,
     ],
-    version = 4,
-    exportSchema = false,
+    version = 5,
+    exportSchema = true,
 )
 abstract class OnlyForUsDatabase : RoomDatabase() {
     abstract fun dao(): OnlyForUsDao
@@ -103,6 +104,78 @@ abstract class OnlyForUsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Earlier installs could have different SQLite defaults for helpPing*:
+                // migrated v1 databases got SQL defaults, while fresh v2+ databases did not.
+                // Rebuild once so every supported database has the same Room schema.
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `couple_spaces_new` (
+                        `id` TEXT NOT NULL,
+                        `ownerUid` TEXT NOT NULL,
+                        `memberUidsCsv` TEXT NOT NULL,
+                        `startDateEpochDay` INTEGER,
+                        `startDateUpdatedAt` INTEGER NOT NULL,
+                        `lyovaMood` TEXT,
+                        `lyovaStatus` TEXT NOT NULL,
+                        `lyovaMoodUpdatedAt` INTEGER NOT NULL,
+                        `ulyashaMood` TEXT,
+                        `ulyashaStatus` TEXT NOT NULL,
+                        `ulyashaMoodUpdatedAt` INTEGER NOT NULL,
+                        `hugCount` INTEGER NOT NULL,
+                        `lastHugBy` TEXT,
+                        `lastHugAt` INTEGER NOT NULL,
+                        `helpPingAt` INTEGER NOT NULL DEFAULT 0,
+                        `helpPingMessage` TEXT NOT NULL DEFAULT '',
+                        `helpPingError` TEXT NOT NULL DEFAULT '',
+                        `helpPingSeenAt` INTEGER NOT NULL DEFAULT 0,
+                        `lyovaAvatarKey` TEXT NOT NULL DEFAULT 'default',
+                        `lyovaAvatarUpdatedAt` INTEGER NOT NULL DEFAULT 0,
+                        `ulyashaAvatarKey` TEXT NOT NULL DEFAULT 'default',
+                        `ulyashaAvatarUpdatedAt` INTEGER NOT NULL DEFAULT 0,
+                        `homePhotoRemoteName` TEXT,
+                        `homePhotoLocalPath` TEXT,
+                        `homePhotoUpdatedAt` INTEGER NOT NULL DEFAULT 0,
+                        `homePhotoDeletedAt` INTEGER,
+                        `revision` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `couple_spaces_new` (
+                        `id`, `ownerUid`, `memberUidsCsv`, `startDateEpochDay`,
+                        `startDateUpdatedAt`, `lyovaMood`, `lyovaStatus`,
+                        `lyovaMoodUpdatedAt`, `ulyashaMood`, `ulyashaStatus`,
+                        `ulyashaMoodUpdatedAt`, `hugCount`, `lastHugBy`, `lastHugAt`,
+                        `helpPingAt`, `helpPingMessage`, `helpPingError`, `helpPingSeenAt`,
+                        `lyovaAvatarKey`, `lyovaAvatarUpdatedAt`, `ulyashaAvatarKey`,
+                        `ulyashaAvatarUpdatedAt`, `homePhotoRemoteName`, `homePhotoLocalPath`,
+                        `homePhotoUpdatedAt`, `homePhotoDeletedAt`, `revision`, `createdAt`,
+                        `updatedAt`
+                    )
+                    SELECT
+                        `id`, `ownerUid`, `memberUidsCsv`, `startDateEpochDay`,
+                        `startDateUpdatedAt`, `lyovaMood`, `lyovaStatus`,
+                        `lyovaMoodUpdatedAt`, `ulyashaMood`, `ulyashaStatus`,
+                        `ulyashaMoodUpdatedAt`, `hugCount`, `lastHugBy`, `lastHugAt`,
+                        `helpPingAt`, `helpPingMessage`, `helpPingError`, `helpPingSeenAt`,
+                        `lyovaAvatarKey`, `lyovaAvatarUpdatedAt`, `ulyashaAvatarKey`,
+                        `ulyashaAvatarUpdatedAt`, `homePhotoRemoteName`, `homePhotoLocalPath`,
+                        `homePhotoUpdatedAt`, `homePhotoDeletedAt`, `revision`, `createdAt`,
+                        `updatedAt`
+                    FROM `couple_spaces`
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE `couple_spaces`")
+                db.execSQL("ALTER TABLE `couple_spaces_new` RENAME TO `couple_spaces`")
+            }
+        }
+
         fun getInstance(context: Context): OnlyForUsDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -110,7 +183,7 @@ abstract class OnlyForUsDatabase : RoomDatabase() {
                     OnlyForUsDatabase::class.java,
                     "onlyforus.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }
