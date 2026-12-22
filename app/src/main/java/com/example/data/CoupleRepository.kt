@@ -336,7 +336,7 @@ class CoupleRepository(
         val current = dao.getCoupleSpace(coupleId)
             ?: return Result.failure(IllegalStateException("Пара не найдена"))
         val now = System.currentTimeMillis()
-        val remoteName = if (photoUri != null) "home_$"+"{UUID.randomUUID()}.img" else null
+        val remoteName = if (photoUri != null) "home_${UUID.randomUUID()}.img" else null
         val localPath = if (photoUri != null && remoteName != null) {
             persistHomePhotoLocally(photoUri, remoteName)
                 ?: return Result.failure(IllegalStateException("Не удалось прочитать выбранное изображение"))
