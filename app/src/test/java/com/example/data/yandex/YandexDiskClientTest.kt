@@ -1,7 +1,10 @@
 package com.example.data.yandex
 
 import com.example.data.SyncApiException
+import android.system.Os
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -18,9 +21,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], shadows = [ShadowOsRename::class])
 class YandexDiskClientTest {
 
     @Test
@@ -213,5 +218,22 @@ class YandexDiskClientTest {
                 },
             )
             .build()
+    }
+}
+
+
+@Implements(Os::class)
+class ShadowOsRename {
+    companion object {
+        @Implementation
+        @JvmStatic
+        fun rename(oldPath: String, newPath: String) {
+            Files.move(
+                File(oldPath).toPath(),
+                File(newPath).toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
     }
 }
