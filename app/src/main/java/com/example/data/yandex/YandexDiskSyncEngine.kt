@@ -392,7 +392,11 @@ class YandexDiskSyncEngine(
         val remoteUlyashaAvatarUpdatedAt = json.optLong("ulyashaAvatarUpdatedAt", 0L)
         val useRemoteUlyashaAvatar = local == null || remoteUlyashaAvatarUpdatedAt > local.ulyashaAvatarUpdatedAt
 
-        val remoteHomePhotoName = sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null })
+        val remoteHomePhotoName = if (json.isNull("homePhotoRemoteName")) {
+            null
+        } else {
+            sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null })
+        }
         val remoteHomePhotoUpdatedAt = json.optLong("homePhotoUpdatedAt", 0L)
         val useRemoteHomePhoto = local == null ||
             remoteHomePhotoUpdatedAt > local.homePhotoUpdatedAt ||
