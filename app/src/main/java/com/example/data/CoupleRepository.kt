@@ -3,12 +3,14 @@ package com.example.data
 import android.content.Context
 import android.net.Uri
 import com.example.data.PartnerAvatars
+import com.example.data.backup.CoupleBackupManager
 import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.DateIdeaEntity
 import com.example.data.local.GameEntity
 import com.example.data.local.LoveNoteEntity
 import com.example.data.local.MemoryEntity
 import com.example.data.local.OnlyForUsDao
+import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
 import com.example.data.local.ProcessedEventEntity
 import com.example.data.local.SpecialDateEntity
@@ -42,6 +44,7 @@ class CoupleRepository(
 ) {
     private val diskClient = YandexDiskClient(tokenProvider = { sessionStore.getAccessToken() })
     private val syncEngine = YandexDiskSyncEngine(appContext, dao, diskClient, sessionStore)
+    private val backupManager = CoupleBackupManager(appContext, OnlyForUsDatabase.getInstance(appContext))
     private val secureRandom = SecureRandom()
     private val codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -93,6 +96,18 @@ class CoupleRepository(
 
     fun enqueueBackgroundSync(coupleId: String) {
         CoupleSyncScheduler.enqueue(appContext, coupleId)
+    }
+
+    suspend fun exportBackup(uri: Uri): Result<Unit> = backupManager.exportTo(uri)
+
+    suspend fun restoreBackup(uri: Uri): Result<Unit> {
+        val result = backupManager.restoreFrom(uri)
+        if (result.isSuccess) {
+            dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }?.let {
+                enqueueBackgroundSync(it)
+            }
+        }
+        return result
     }
 
     suspend fun syncNow(coupleId: String): Result<Unit> {
