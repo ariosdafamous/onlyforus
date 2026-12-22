@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import android.net.Uri
 import com.example.data.PartnerAvatars
 import com.example.data.backup.CoupleBackupManager
@@ -42,9 +43,10 @@ class CoupleRepository(
     val sessionStore: YandexSessionStore,
     private val currentUserId: String,
 ) {
+    private val database = OnlyForUsDatabase.getInstance(appContext)
     private val diskClient = YandexDiskClient(tokenProvider = { sessionStore.getAccessToken() })
     private val syncEngine = YandexDiskSyncEngine(appContext, dao, diskClient, sessionStore)
-    private val backupManager = CoupleBackupManager(appContext, OnlyForUsDatabase.getInstance(appContext))
+    private val backupManager = CoupleBackupManager(appContext, database)
     private val secureRandom = SecureRandom()
     private val codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -383,8 +385,6 @@ class CoupleRepository(
             revision = current.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertCoupleSpace(updated)
-        dao.markEventProcessed(ProcessedEventEntity(opId, now))
         val payload = JSONObject().apply {
             put("opId", opId)
             put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
@@ -393,17 +393,21 @@ class CoupleRepository(
                 put("lastHugAt", now)
             })
         }.toString()
-        dao.enqueueOp(
-            PendingSyncOpEntity(
-                opId = opId,
-                coupleId = coupleId,
-                entityType = YandexDiskSyncEngine.ENTITY_HUG,
-                entityId = coupleId,
-                opType = "CREATE",
-                payloadJson = payload,
-                createdAt = now,
-            ),
-        )
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            dao.markEventProcessed(ProcessedEventEntity(opId, now))
+            dao.enqueueOp(
+                PendingSyncOpEntity(
+                    opId = opId,
+                    coupleId = coupleId,
+                    entityType = YandexDiskSyncEngine.ENTITY_HUG,
+                    entityId = coupleId,
+                    opType = "CREATE",
+                    payloadJson = payload,
+                    createdAt = now,
+                ),
+            )
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
