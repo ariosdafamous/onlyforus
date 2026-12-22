@@ -120,7 +120,12 @@ class CoupleRepository(
                 sharedFolderPath = sessionStore.getSharedFolderPath(),
             )
         }
-        val result = syncEngine.syncCoupleSpace(coupleId)
+        val result = try {
+            syncEngine.syncCoupleSpace(coupleId)
+        } catch (error: CancellationException) {
+            _syncStatus.update { it.copy(isSyncing = false) }
+            throw error
+        }
         _syncStatus.update {
             it.copy(
                 isSyncing = false,
