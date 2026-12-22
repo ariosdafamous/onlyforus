@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -145,12 +146,22 @@ class YandexDiskSyncEngine(
                 val homePhotoName = sanitizeMediaName(couplePhoto?.homePhotoRemoteName)
                 if (homePhotoName != null) {
                     val existing = couplePhoto?.homePhotoLocalPath?.let(::File)
-                    if (existing == null || !existing.isFile) {
+                    if (existing == null || !existing.isFile || existing.length() == 0L) {
+                        currentStep = "downloadHomePhoto($homePhotoName)"
                         val photoDir = File(appContext.filesDir, "home_photo").apply { mkdirs() }
                         val destination = File(photoDir, homePhotoName)
-                        if (destination.isFile || diskClient.downloadFile("$mediaDir/$homePhotoName", destination)) {
-                            dao.updateHomePhotoLocalPath(coupleId, destination.absolutePath)
+                        var downloaded = destination.isFile && destination.length() > 0L
+                        var attempt = 0
+                        while (!downloaded && attempt < 3) {
+                            if (attempt > 0) delay(1500L * attempt)
+                            downloaded = diskClient.downloadFile("$mediaDir/$homePhotoName", destination) &&
+                                destination.isFile && destination.length() > 0L
+                            attempt += 1
                         }
+                        check(downloaded) {
+                            "Фотография $homePhotoName пока недоступна на Яндекс Диске. Синхронизация будет повторена."
+                        }
+                        dao.updateHomePhotoLocalPath(coupleId, destination.absolutePath)
                     }
                 }
 
@@ -211,6 +222,14 @@ class YandexDiskSyncEngine(
         val remoteUlyashaAvatarUpdatedAt = json.optLong("ulyashaAvatarUpdatedAt", 0L)
         val useRemoteUlyashaAvatar = local == null || remoteUlyashaAvatarUpdatedAt > local.ulyashaAvatarUpdatedAt
 
+        val remoteHomePhotoName = sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null })
+        val remoteHomePhotoUpdatedAt = json.optLong("homePhotoUpdatedAt", 0L)
+        val useRemoteHomePhoto = local == null ||
+            remoteHomePhotoUpdatedAt > local.homePhotoUpdatedAt ||
+            (local.homePhotoRemoteName.isNullOrBlank() &&
+                local.homePhotoDeletedAt == null &&
+                remoteHomePhotoName != null)
+
         val merged = CoupleSpaceEntity(
             id = coupleId,
             ownerUid = local?.ownerUid?.ifBlank { json.optString("ownerUid") }
@@ -243,15 +262,16 @@ class YandexDiskSyncEngine(
             lyovaAvatarUpdatedAt = if (useRemoteLyovaAvatar) remoteLyovaAvatarUpdatedAt else local.lyovaAvatarUpdatedAt,
             ulyashaAvatarKey = if (useRemoteUlyashaAvatar) PartnerAvatars.sanitizeKey(json.optString("ulyashaAvatarKey")) else local.ulyashaAvatarKey,
             ulyashaAvatarUpdatedAt = if (useRemoteUlyashaAvatar) remoteUlyashaAvatarUpdatedAt else local.ulyashaAvatarUpdatedAt,
-            homePhotoRemoteName = if (local == null || json.optLong("homePhotoUpdatedAt", 0L) > local.homePhotoUpdatedAt) sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null }) else local.homePhotoRemoteName,
-            homePhotoLocalPath = if (local == null || json.optLong("homePhotoUpdatedAt", 0L) > local.homePhotoUpdatedAt) {
-                val remoteName = sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null })
-                if (remoteName != null && remoteName == local?.homePhotoRemoteName) local?.homePhotoLocalPath else null
-            } else local.homePhotoLocalPath,
-            homePhotoUpdatedAt = maxOf(local?.homePhotoUpdatedAt ?: 0L, json.optLong("homePhotoUpdatedAt", 0L)),
-            homePhotoDeletedAt = if (local == null || json.optLong("homePhotoUpdatedAt", 0L) > local.homePhotoUpdatedAt) {
+            homePhotoRemoteName = if (useRemoteHomePhoto) remoteHomePhotoName else local?.homePhotoRemoteName,
+            homePhotoLocalPath = if (useRemoteHomePhoto) {
+                if (remoteHomePhotoName != null && remoteHomePhotoName == local?.homePhotoRemoteName) local?.homePhotoLocalPath else null
+            } else local?.homePhotoLocalPath,
+            homePhotoUpdatedAt = if (useRemoteHomePhoto) {
+                maxOf(local?.homePhotoUpdatedAt ?: 0L, remoteHomePhotoUpdatedAt)
+            } else local?.homePhotoUpdatedAt ?: 0L,
+            homePhotoDeletedAt = if (useRemoteHomePhoto) {
                 if (json.isNull("homePhotoDeletedAt")) null else json.optLong("homePhotoDeletedAt")
-            } else local.homePhotoDeletedAt,
+            } else local?.homePhotoDeletedAt,
             revision = maxOf(local?.revision ?: 0L, json.optLong("revision", 0L)),
             createdAt = minPositive(local?.createdAt ?: 0L, json.optLong("createdAt", 0L)),
             updatedAt = maxOf(local?.updatedAt ?: 0L, json.optLong("updatedAt", 0L)),
