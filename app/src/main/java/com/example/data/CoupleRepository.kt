@@ -234,16 +234,16 @@ class CoupleRepository(
             } else {
                 null
             }
-            var remoteJson = remoteCoupleRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
-            var resolvedCoupleId = remoteJson?.optString("id")?.takeIf { it.isNotBlank() }
+            var parsedRemoteJson = remoteCoupleRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
+            var discoveredCoupleId = parsedRemoteJson?.optString("id")?.takeIf { it.isNotBlank() }
 
-            if (!resolvedCoupleId.equals(code, ignoreCase = true)) {
+            if (!discoveredCoupleId.equals(code, ignoreCase = true)) {
                 val discoveredPath = syncEngine.findSharedFolderPath(code)
                 if (discoveredPath != null) {
                     normalizedFolder = discoveredPath
                     remoteCoupleRaw = diskClient.downloadText("$normalizedFolder/couple.json")
-                    remoteJson = remoteCoupleRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
-                    resolvedCoupleId = remoteJson?.optString("id")?.takeIf { it.isNotBlank() }
+                    parsedRemoteJson = remoteCoupleRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    discoveredCoupleId = parsedRemoteJson?.optString("id")?.takeIf { it.isNotBlank() }
                 }
             }
 
@@ -254,19 +254,17 @@ class CoupleRepository(
                     ),
                 )
             }
-            val verifiedRemoteJson = remoteJson
+            val remoteJson = parsedRemoteJson
                 ?: return Result.failure(IllegalStateException("Файл пространства повреждён. Проверьте общую папку OnlyForUs."))
-            val verifiedCoupleId = resolvedCoupleId
+            val resolvedCoupleId = discoveredCoupleId
                 ?: return Result.failure(IllegalStateException("В общей папке нет кода пространства OnlyForUs."))
-            if (!verifiedCoupleId.equals(code, ignoreCase = true)) {
+            if (!resolvedCoupleId.equals(code, ignoreCase = true)) {
                 return Result.failure(
                     IllegalStateException(
                         "Код приглашения не совпадает с пространством в найденной папке Яндекс Диска.",
                     ),
                 )
             }
-            val remoteJson = verifiedRemoteJson
-            val resolvedCoupleId = verifiedCoupleId
             sessionStore.setSharedFolderPath(normalizedFolder)
 
             val existingLocal = dao.getCoupleSpace(resolvedCoupleId)
