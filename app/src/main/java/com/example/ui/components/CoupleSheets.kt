@@ -125,6 +125,7 @@ fun ProfileSwitcherSheet(
     onAvatarChange: (Partner, String) -> Unit,
     onPickStartDate: () -> Unit,
     onCodeCopied: () -> Unit,
+    onJoinCouple: (String, Partner, String) -> Unit,
     onSignOut: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDismiss: () -> Unit,
@@ -138,6 +139,8 @@ fun ProfileSwitcherSheet(
     var gigaChatKeyDraft by remember { mutableStateOf("") }
     var showGigaChatKey by remember { mutableStateOf(false) }
     var restoreBackupUri by remember { mutableStateOf<Uri?>(null) }
+    var showJoinCoupleDialog by remember { mutableStateOf(false) }
+    var inviteCodeDraft by remember { mutableStateOf("") }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -531,6 +534,13 @@ fun ProfileSwitcherSheet(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
+            OutlinedButton(
+                onClick = { showJoinCoupleDialog = true },
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("join_another_couple_button"),
+            ) {
+                Text("Подключить другую пару по коду")
+            }
 
             Surface(
                 onClick = {
@@ -874,6 +884,53 @@ fun ProfileSwitcherSheet(
                 textAlign = TextAlign.Center,
             )
         }
+    }
+
+    if (showJoinCoupleDialog) {
+        AlertDialog(
+            onDismissRequest = { showJoinCoupleDialog = false },
+            title = { Text("Подключить существующую пару") },
+            text = {
+                Column {
+                    Text(
+                        "Введите код, который создал партнёр. Приложение переключит активное пространство на найденную пару. Данные и очередь синхронизации прежнего пространства автоматически не переносятся.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = inviteCodeDraft,
+                        onValueChange = { inviteCodeDraft = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(16) },
+                        label = { Text("Код пары") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("profile_join_code_input"),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        "Перед переключением рекомендуем создать ZIP-копию в разделе «Резервная копия» выше.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onJoinCouple(inviteCodeDraft, activePartner, folderDraft)
+                        showJoinCoupleDialog = false
+                        inviteCodeDraft = ""
+                    },
+                    enabled = inviteCodeDraft.length >= 6 && !syncStatus.isSyncing,
+                ) {
+                    Text("Подключить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJoinCoupleDialog = false }) {
+                    Text("Отмена")
+                }
+            },
+        )
     }
 }
 
