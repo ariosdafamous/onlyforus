@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -28,6 +29,12 @@ interface OnlyForUsDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCoupleSpace(entity: CoupleSpaceEntity)
+
+    @Transaction
+    suspend fun applyRemoteHug(entity: CoupleSpaceEntity, event: ProcessedEventEntity) {
+        upsertCoupleSpace(entity)
+        markEventProcessed(event)
+    }
 
     // --- Notes ---
     @Query("SELECT * FROM love_notes WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY createdAt DESC")
