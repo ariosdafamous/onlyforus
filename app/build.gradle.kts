@@ -13,8 +13,8 @@ android {
     applicationId = "com.aistudio.lyovaulyasha.qmrtxk"
     minSdk = 24
     targetSdk = 37
-    versionCode = 5
-    versionName = "1.0.4"
+    versionCode = 6
+    versionName = "1.0.5"
     manifestPlaceholders["YANDEX_CLIENT_ID"] = "5ffe3e5993de47979fcabc3c59165e39"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
