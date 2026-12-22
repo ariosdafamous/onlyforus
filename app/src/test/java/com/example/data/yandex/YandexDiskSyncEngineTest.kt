@@ -120,8 +120,8 @@ class YandexDiskSyncEngineTest {
             daoA.upsertWishlistItem(created)
             enqueueWishlistEvent(daoA, created, "CREATE")
 
-            assertTrue("client A sync failed", engineA.syncCoupleSpace(COUPLE_ID).isSuccess)
-            assertTrue("client B sync failed", engineB.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertSyncSuccess("client A create upload", engineA.syncCoupleSpace(COUPLE_ID))
+            assertSyncSuccess("client B create download", engineB.syncCoupleSpace(COUPLE_ID))
             assertEquals("Новый геймпад", daoB.getWishlistItemById(created.id)?.title)
 
             val updated = created.copy(
@@ -133,8 +133,8 @@ class YandexDiskSyncEngineTest {
             daoB.upsertWishlistItem(updated)
             enqueueWishlistEvent(daoB, updated, "UPDATE")
 
-            assertTrue(engineB.syncCoupleSpace(COUPLE_ID).isSuccess)
-            assertTrue(engineA.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertSyncSuccess("client B update upload", engineB.syncCoupleSpace(COUPLE_ID))
+            assertSyncSuccess("client A update download", engineA.syncCoupleSpace(COUPLE_ID))
             val receivedUpdate = daoA.getWishlistItemById(created.id)
             assertEquals("Геймпад для двоих", receivedUpdate?.title)
             assertEquals(true, receivedUpdate?.purchased)
@@ -147,18 +147,27 @@ class YandexDiskSyncEngineTest {
             daoB.upsertWishlistItem(deleted)
             enqueueWishlistEvent(daoB, deleted, "DELETE")
 
-            assertTrue(engineB.syncCoupleSpace(COUPLE_ID).isSuccess)
-            assertTrue(engineA.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertSyncSuccess("client B delete upload", engineB.syncCoupleSpace(COUPLE_ID))
+            assertSyncSuccess("client A delete download", engineA.syncCoupleSpace(COUPLE_ID))
             assertEquals(300L, daoA.getWishlistItemById(created.id)?.deletedAt)
 
             // Replaying the same immutable events must not duplicate or resurrect the item.
-            assertTrue(engineA.syncCoupleSpace(COUPLE_ID).isSuccess)
+            assertSyncSuccess("client A idempotent replay", engineA.syncCoupleSpace(COUPLE_ID))
             assertEquals(300L, daoA.getWishlistItemById(created.id)?.deletedAt)
             assertEquals(3, remote.fileCount("disk:/OnlyForUs/changes"))
         } finally {
             databaseA.close()
             databaseB.close()
         }
+    }
+
+
+    private fun assertSyncSuccess(label: String, result: Result<Unit>) {
+        val error = result.exceptionOrNull()
+        assertTrue(
+            "$label failed: ${error?.javaClass?.simpleName}: ${error?.message}",
+            result.isSuccess,
+        )
     }
 
     private fun wishlistItem(
