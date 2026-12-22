@@ -84,6 +84,11 @@ class CoupleBackupManager(
                                             "В очереди есть фотография для отправки, но её локальный файл недоступен. Сначала восстановите фото или завершите синхронизацию."
                                         }
                                     }
+                                    if (table == "memories" && !path.isNullOrBlank()) {
+                                        require(safeName != null && file?.isFile == true) {
+                                            "Не удалось включить локальную фотографию воспоминания в резервную копию."
+                                        }
+                                    }
                                     if (safeName != null && file?.isFile == true) {
                                         mediaFiles["media/$safeName"] = file
                                     }
