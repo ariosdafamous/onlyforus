@@ -1,5 +1,6 @@
 package com.example.data.yandex
 
+import android.system.Os
 import com.example.data.SyncApiException
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -16,6 +17,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -98,6 +102,90 @@ class YandexDiskClientTest {
     }
 
     @Test
+    fun downloadFile_atomicallyReplacesExistingFileAndUsesUniqueTemporaryFiles() = runBlocking {
+        val fake = FakeHttpClient(
+            response(200, """{"href":"https://download.yandex.net/file"}"""),
+            response(200, "first download"),
+            response(200, """{"href":"https://download.yandex.net/file"}"""),
+            response(200, "replacement"),
+        )
+        val directory = Files.createTempDirectory("yandex-download-success").toFile()
+        val destination = File(directory, "photo.jpg").apply { writeText("old contents") }
+        val tempPaths = mutableListOf<String>()
+        val client = YandexDiskClient(
+            tokenProvider = { "test-token" },
+            httpClient = fake.client,
+            atomicRename = { source, target ->
+                tempPaths += source.absolutePath
+                Os.rename(source.absolutePath, target.absolutePath)
+            },
+        )
+
+        try {
+            assertTrue(client.downloadFile("disk:/photo.jpg", destination))
+            assertEquals("first download", destination.readText())
+            assertTrue(client.downloadFile("disk:/photo.jpg", destination))
+            assertEquals("replacement", destination.readText())
+            assertEquals(2, tempPaths.size)
+            assertEquals(2, tempPaths.distinct().size)
+            assertTrue(tempPaths.all { File(it).parentFile == directory })
+            assertEquals(0, temporaryFiles(directory).size)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadFile_httpErrorPreservesExistingFileAndCleansTemporaryFile() = runBlocking {
+        val fake = FakeHttpClient(
+            response(200, """{"href":"https://download.yandex.net/file"}"""),
+            response(503, """{"error":"ServiceUnavailableError","message":"Try later"}"""),
+        )
+        val directory = Files.createTempDirectory("yandex-download-http-error").toFile()
+        val destination = File(directory, "photo.jpg").apply { writeText("old contents") }
+
+        try {
+            val error = runCatching {
+                client(fake).downloadFile("disk:/photo.jpg", destination)
+            }.exceptionOrNull()
+
+            assertTrue(error is SyncApiException)
+            assertEquals(503, (error as SyncApiException).httpCode)
+            assertEquals("old contents", destination.readText())
+            assertEquals(0, temporaryFiles(directory).size)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun downloadFile_renameFailurePreservesExistingFileAndCleansTemporaryFile() = runBlocking {
+        val fake = FakeHttpClient(
+            response(200, """{"href":"https://download.yandex.net/file"}"""),
+            response(200, "new contents"),
+        )
+        val directory = Files.createTempDirectory("yandex-download-rename-error").toFile()
+        val destination = File(directory, "photo.jpg").apply { writeText("old contents") }
+        val client = YandexDiskClient(
+            tokenProvider = { "test-token" },
+            httpClient = fake.client,
+            atomicRename = { _, _ -> throw IOException("rename failed") },
+        )
+
+        try {
+            val error = runCatching {
+                client.downloadFile("disk:/photo.jpg", destination)
+            }.exceptionOrNull()
+
+            assertTrue(error is IOException)
+            assertEquals("old contents", destination.readText())
+            assertEquals(0, temporaryFiles(directory).size)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun uploadText_requestsUploadHrefThenPutsExactPayload() = runBlocking {
         val fake = FakeHttpClient(
             response(200, """{"href":"https://uploader.yandex.net/upload/test"}"""),
@@ -121,6 +209,9 @@ class YandexDiskClientTest {
         YandexDiskClient(tokenProvider = { "test-token" }, httpClient = fake.client)
 
     private fun response(code: Int, body: String) = FakeResponse(code, body)
+
+    private fun temporaryFiles(directory: File): List<File> =
+        directory.listFiles().orEmpty().filter { it.name.startsWith("yandex-download-") }
 
     private data class FakeResponse(val code: Int, val body: String)
 
