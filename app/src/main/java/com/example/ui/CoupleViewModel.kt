@@ -320,6 +320,22 @@ class CoupleViewModel(
         }
     }
 
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            repository.exportBackup(uri)
+                .onSuccess { _toastEvents.tryEmit("Резервная копия сохранена") }
+                .onFailure { error -> _toastEvents.tryEmit("Не удалось создать копию: ${error.localizedMessage ?: "ошибка"}") }
+        }
+    }
+
+    fun restoreBackup(uri: Uri) {
+        viewModelScope.launch {
+            repository.restoreBackup(uri)
+                .onSuccess { _toastEvents.tryEmit("Резервная копия восстановлена. Синхронизация поставлена в очередь.") }
+                .onFailure { error -> _toastEvents.tryEmit("Не удалось восстановить копию: ${error.localizedMessage ?: "ошибка"}") }
+        }
+    }
+
     fun syncNow() {
         val ready = currentReady ?: return
         viewModelScope.launch {
