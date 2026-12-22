@@ -332,6 +332,47 @@ class CoupleRepository(
         Result.failure(e)
     }
 
+    suspend fun setHomePhoto(coupleId: String, photoUri: Uri?): Result<Unit> = try {
+        val current = dao.getCoupleSpace(coupleId)
+            ?: return Result.failure(IllegalStateException("Пара не найдена"))
+        val now = System.currentTimeMillis()
+        val remoteName = if (photoUri != null) "home_$"+"{UUID.randomUUID()}.img" else null
+        val localPath = if (photoUri != null && remoteName != null) {
+            persistHomePhotoLocally(photoUri, remoteName)
+                ?: return Result.failure(IllegalStateException("Не удалось прочитать выбранное изображение"))
+        } else null
+        val updated = current.copy(
+            homePhotoRemoteName = remoteName,
+            homePhotoLocalPath = localPath,
+            homePhotoUpdatedAt = now,
+            homePhotoDeletedAt = if (photoUri == null) now else null,
+            revision = current.revision + 1L,
+            updatedAt = now,
+        )
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated, localPath, remoteName)
+        }
+        enqueueBackgroundSync(coupleId)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    private suspend fun persistHomePhotoLocally(uri: Uri, fileName: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(appContext.filesDir, "home_photo").apply { mkdirs() }
+            val dest = File(dir, fileName)
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dest).use { output -> input.copyTo(output) }
+            } ?: return@withContext null
+            require(dest.length() in 1L..(25L * 1024L * 1024L)) { "Изображение должно быть не больше 25 МБ" }
+            dest.absolutePath
+        }.getOrNull()
+    }
+
     suspend fun setPartnerAvatar(coupleId: String, partner: Partner, avatarKey: String): Result<Unit> = try {
         val safeKey = PartnerAvatars.sanitizeKey(avatarKey)
         val now = System.currentTimeMillis()
@@ -1076,7 +1117,12 @@ class CoupleRepository(
 
     // --- Event Queue Helpers ---
 
-    private suspend fun enqueueCoupleEvent(coupleId: String, entity: CoupleSpaceEntity) {
+    private suspend fun enqueueCoupleEvent(
+        coupleId: String,
+        entity: CoupleSpaceEntity,
+        photoLocalPath: String? = null,
+        photoRemoteName: String? = null,
+    ) {
         val opId = "couple_${UUID.randomUUID()}"
         val payload = JSONObject().apply {
             put("opId", opId)
@@ -1091,6 +1137,8 @@ class CoupleRepository(
                 entityId = coupleId,
                 opType = "UPSERT",
                 payloadJson = payload,
+                photoLocalPath = photoLocalPath,
+                photoRemoteName = photoRemoteName,
                 createdAt = entity.updatedAt,
             ),
         )
