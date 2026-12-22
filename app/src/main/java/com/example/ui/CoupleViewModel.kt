@@ -338,6 +338,7 @@ class CoupleViewModel(
 
     fun syncNow() {
         val ready = currentReady ?: return
+        repository.enqueueBackgroundSync(ready.coupleId)
         viewModelScope.launch {
             repository.syncNow(ready.coupleId)
                 .onSuccess { _toastEvents.tryEmit("Синхронизация с Яндекс Диском завершена") }
