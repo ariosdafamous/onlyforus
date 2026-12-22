@@ -210,11 +210,12 @@ class CoupleBackupManager(
 
             // Restore into a unique directory. Never overwrite media files that the
             // currently active database may still reference if the DB transaction fails.
-            restoredMediaDir = File(context.filesDir, "restored_media_" + UUID.randomUUID().toString())
-            require(restoredMediaDir!!.mkdirs()) { "Не удалось подготовить папку для восстановления фотографий" }
+            val mediaDirectory = File(context.filesDir, "restored_media_" + UUID.randomUUID().toString())
+            restoredMediaDir = mediaDirectory
+            require(mediaDirectory.mkdirs()) { "Не удалось подготовить папку для восстановления фотографий" }
             val restoredMediaPaths = linkedMapOf<String, String>()
             stagedMedia.forEach { (remoteName, staged) ->
-                val destination = File(restoredMediaDir!!, remoteName)
+                val destination = File(mediaDirectory, remoteName)
                 staged.copyTo(destination, overwrite = false)
                 restoredMediaPaths[remoteName] = destination.absolutePath
             }
