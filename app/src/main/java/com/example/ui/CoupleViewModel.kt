@@ -182,6 +182,7 @@ class CoupleViewModel(
     private var initialSyncStartedForCoupleId: String? = null
     private var authErrorNotified = false
     private var syncJob: Job? = null
+    private var syncRequestVersion = 0L
 
     val screenState: StateFlow<CoupleScreenState> = repository.observeUserProfile(currentUserId)
         .flatMapLatest { userProfile ->
@@ -302,21 +303,26 @@ class CoupleViewModel(
     private fun triggerBackgroundSync(coupleId: String) {
         // Durable request: WorkManager waits for connectivity and retries after transient failures.
         repository.enqueueBackgroundSync(coupleId)
+        syncRequestVersion += 1L
+        if (syncJob?.isActive == true) return
 
-        // Keep the foreground experience snappy, while coalescing rapid successive edits.
-        syncJob?.cancel()
+        // Coalesce rapid edits without cancelling a sync that is already using the network.
         syncJob = viewModelScope.launch {
-            delay(SYNC_DEBOUNCE_MILLIS)
-            repository.syncNow(coupleId)
-                .onSuccess { authErrorNotified = false }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    Log.w(TAG, "Background sync deferred: ${error.message}")
-                    if (!authErrorNotified && error is SyncApiException && error.httpCode in setOf(401, 403)) {
-                        authErrorNotified = true
-                        _toastEvents.tryEmit(friendlyNetworkError(error))
+            while (true) {
+                delay(SYNC_DEBOUNCE_MILLIS)
+                val versionBeingSynced = syncRequestVersion
+                repository.syncNow(coupleId)
+                    .onSuccess { authErrorNotified = false }
+                    .onFailure { error ->
+                        if (error is CancellationException) throw error
+                        Log.w(TAG, "Background sync deferred: ${error.message}")
+                        if (!authErrorNotified && error is SyncApiException && error.httpCode in setOf(401, 403)) {
+                            authErrorNotified = true
+                            _toastEvents.tryEmit(friendlyNetworkError(error))
+                        }
                     }
-                }
+                if (syncRequestVersion == versionBeingSynced) break
+            }
         }
     }
 
