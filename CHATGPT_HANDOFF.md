@@ -9,7 +9,7 @@
 ## PR #19 / текущий HEAD
 
 - Ветка: `test/yandex-sync-engine`
-- Текущий HEAD: `22cecf381b28f804a53199c2ad74f3ad4237cb84`
+- Текущий HEAD: `31af4780cd4a157ecb8a8a3edeb43132cc1ed0db`
 - Worktree: `/tmp/onlyforus-pr19`
 - Commits ночного спринта:
   - `fa457d12311665dc700b59635a05252f1bff3c56` — защитить restore media и доступ к фото пары
@@ -44,7 +44,7 @@
 - Ветка содержит двухбазовые fake-Disk тесты для wishlist, outbox и главной фотографии.
 - Есть тест удаления желания при офлайн-правках и сетевом восстановлении.
 - Есть тесты замены/удаления фото, stale snapshot и одновременных offline публикаций.
-- Финальный workflow_dispatch на HEAD `22cecf381b28f804a53199c2ad74f3ad4237cb84`: `success` run `51177309604`.
+- Финальный workflow_dispatch на HEAD `31af4780cd4a157ecb8a8a3edeb43132cc1ed0db`: `success` run `51178710994`.
 - Unit tests, Android lint, signed release APK, APK signature verification прошли.
 - Publish GitHub Release был пропущен; релиз не создавался.
 
