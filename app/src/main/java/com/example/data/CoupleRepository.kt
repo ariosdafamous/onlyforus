@@ -172,8 +172,9 @@ class CoupleRepository(
                 createdAt = now,
                 updatedAt = now,
             )
-            dao.upsertCoupleSpace(coupleEntity)
-            dao.upsertUserProfile(
+            database.withTransaction {
+                dao.upsertCoupleSpace(coupleEntity)
+                dao.upsertUserProfile(
                 UserProfileEntity(
                     userId = currentUserId,
                     role = role.name,
@@ -181,9 +182,10 @@ class CoupleRepository(
                     displayName = role.displayName,
                     createdAt = now,
                     updatedAt = now,
-                ),
-            )
-            enqueueCoupleEvent(code, coupleEntity)
+                    ),
+                )
+                enqueueCoupleEvent(code, coupleEntity)
+            }
             enqueueBackgroundSync(code)
             syncNow(code)
             Result.success(code)
@@ -252,8 +254,9 @@ class CoupleRepository(
                 revision = (existingLocal?.revision ?: remoteJson?.optLong("revision", 0L) ?: 0L) + 1L,
             )
 
-            dao.upsertCoupleSpace(coupleEntity)
-            dao.upsertUserProfile(
+            database.withTransaction {
+                dao.upsertCoupleSpace(coupleEntity)
+                dao.upsertUserProfile(
                 UserProfileEntity(
                     userId = currentUserId,
                     role = role.name,
@@ -261,9 +264,10 @@ class CoupleRepository(
                     displayName = role.displayName,
                     createdAt = now,
                     updatedAt = now,
-                ),
-            )
-            enqueueCoupleEvent(resolvedCoupleId, coupleEntity)
+                    ),
+                )
+                enqueueCoupleEvent(resolvedCoupleId, coupleEntity)
+            }
             enqueueBackgroundSync(resolvedCoupleId)
             syncNow(resolvedCoupleId)
             Result.success(resolvedCoupleId)
@@ -308,8 +312,10 @@ class CoupleRepository(
             revision = current.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertCoupleSpace(updated)
-        enqueueCoupleEvent(coupleId, updated)
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -336,8 +342,10 @@ class CoupleRepository(
                 updatedAt = now,
             )
         }
-        dao.upsertCoupleSpace(updated)
-        enqueueCoupleEvent(coupleId, updated)
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -365,8 +373,10 @@ class CoupleRepository(
                 updatedAt = now,
             )
         }
-        dao.upsertCoupleSpace(updated)
-        enqueueCoupleEvent(coupleId, updated)
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -429,8 +439,10 @@ class CoupleRepository(
             revision = current.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertCoupleSpace(updated)
-        enqueueCoupleEvent(coupleId, updated)
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -446,8 +458,10 @@ class CoupleRepository(
             revision = current.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertCoupleSpace(updated)
-        enqueueCoupleEvent(coupleId, updated)
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
