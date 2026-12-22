@@ -19,6 +19,7 @@
   - структура и строки всех таблиц проверяются до удаления БД или замены media;
   - установленные media имеют rollback-файлы для восстановления при сбое БД;
   - временные staging-файлы очищаются при успехе и ошибке.
+  - независимый review выявил и исправил риск удаления оригинального media при сбое самого rollback.
 - `app/src/main/res/xml/backup_rules.xml`
   - исключены Room database, SharedPreferences и локальные директории media из Android full backup.
 - `app/src/main/res/xml/data_extraction_rules.xml`
@@ -27,6 +28,7 @@
   - `setHomePhoto()` теперь проверяет членство текущего пользователя в паре.
 - `app/src/test/java/com/example/data/backup/CoupleBackupManagerTest.kt`
   - добавлен сценарий некорректного архива с сохранением существующих Room-данных и media.
+  - добавлен сценарий SQL-сбоя после staged-замены media для проверки rollback Room и media.
 - `app/src/test/java/com/example/data/yandex/YandexDiskSyncEngineTest.kt`
   - добавлена проверка, что `setHomePhoto()` не изменяет и не ставит в outbox фотографию чужой пары.
 
