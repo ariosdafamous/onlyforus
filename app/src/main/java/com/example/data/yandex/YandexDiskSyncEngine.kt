@@ -272,18 +272,18 @@ class YandexDiskSyncEngine(
     private suspend fun mergeHugEvent(coupleId: String, opId: String, data: JSONObject) {
         val hugKey = if (opId.startsWith("hug_")) opId else "hug_$opId"
         if (dao.isEventProcessed(hugKey)) return
-        dao.markEventProcessed(ProcessedEventEntity(hugKey, System.currentTimeMillis()))
         val local = dao.getCoupleSpace(coupleId) ?: return
         val sentAt = data.optLong("lastHugAt", 0L)
         val sender = data.optString("sender").ifBlank { local.lastHugBy }
         val isNewer = sentAt >= local.lastHugAt
-        dao.upsertCoupleSpace(
+        dao.applyRemoteHug(
             local.copy(
                 hugCount = local.hugCount + 1L,
                 lastHugBy = if (isNewer) sender else local.lastHugBy,
                 lastHugAt = maxOf(local.lastHugAt, sentAt),
                 updatedAt = maxOf(local.updatedAt, sentAt),
             ),
+            ProcessedEventEntity(hugKey, System.currentTimeMillis()),
         )
     }
 
