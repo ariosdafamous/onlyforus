@@ -14,6 +14,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.data.CoupleRepository
 import com.example.data.local.OnlyForUsDatabase
+import kotlinx.coroutines.delay
 import java.util.concurrent.TimeUnit
 
 /**
@@ -42,7 +43,12 @@ class CoupleSyncWorker(
         repeat(MAX_DRAIN_PASSES) {
             val result = repository.syncNow(coupleId)
             if (result.isFailure) return Result.retry()
-            if (dao.getPendingOpsCount(coupleId) == 0) return Result.success()
+            if (dao.getPendingOpsCount(coupleId) == 0) {
+                // Give a concurrent UI edit a chance to enter the durable outbox
+                // before declaring this work item fully drained.
+                delay(500)
+                if (dao.getPendingOpsCount(coupleId) == 0) return Result.success()
+            }
         }
         return Result.retry()
     }
