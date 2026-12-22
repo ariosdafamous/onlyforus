@@ -144,7 +144,7 @@ class CoupleRepository(
 
     suspend fun updateSharedFolderPath(coupleId: String, folderPath: String): Result<Unit> {
         val normalized = YandexSessionStore.normalizeDiskFolderPath(folderPath)
-        val check = syncEngine.verifySharedFolderAccess(normalized)
+        val check = syncEngine.verifySharedFolderAccess(normalized, coupleId)
         if (check.isFailure) {
             return Result.failure(check.exceptionOrNull() ?: Exception("Не удалось открыть папку на Яндекс Диске"))
         }
@@ -181,6 +181,13 @@ class CoupleRepository(
                 createdAt = now,
                 updatedAt = now,
             )
+            val remoteInitialization = syncEngine.initializeCoupleSpace(normalizedFolder, coupleEntity)
+            if (remoteInitialization.isFailure) {
+                return Result.failure(
+                    remoteInitialization.exceptionOrNull() ?: IllegalStateException("Не удалось создать общее пространство на Яндекс Диске"),
+                )
+            }
+
             database.withTransaction {
                 dao.upsertCoupleSpace(coupleEntity)
                 dao.upsertUserProfile(
