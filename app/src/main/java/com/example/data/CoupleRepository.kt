@@ -225,34 +225,49 @@ class CoupleRepository(
         }
         return try {
             val now = System.currentTimeMillis()
-            val normalizedFolder = YandexSessionStore.normalizeDiskFolderPath(folderPath)
-            sessionStore.setSharedFolderPath(normalizedFolder)
+            var normalizedFolder = YandexSessionStore.normalizeDiskFolderPath(folderPath)
 
-            // Check shared folder access & pull existing couple.json if present
-            val remoteCheck = diskClient.folderExists(normalizedFolder)
-            if (!remoteCheck) {
-                return Result.failure(
-                    IllegalStateException("Папка «$normalizedFolder» не найдена на вашем Яндекс Диске. Сначала примите приглашение в общую папку."),
-                )
+            // Yandex mounts an accepted shared folder into each account independently.
+            // Try the entered path first, then locate the folder by the invite code.
+            var remoteCoupleRaw = if (diskClient.folderExists(normalizedFolder)) {
+                diskClient.downloadText("$normalizedFolder/couple.json")
+            } else {
+                null
             }
+            var remoteJson = remoteCoupleRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
+            var resolvedCoupleId = remoteJson?.optString("id")?.takeIf { it.isNotBlank() }
 
-            val remoteCoupleRaw = diskClient.downloadText("$normalizedFolder/couple.json")
-                ?: return Result.failure(
-                    IllegalStateException(
-                        "В этой папке нет пространства OnlyForUs. Сначала владелец должен создать пространство, открыть доступ к этой папке на Яндекс Диске и пригласить вас с правом редактирования. После принятия приглашения укажите путь именно к общей папке.",
-                    ),
-                )
-            val remoteJson = runCatching { JSONObject(remoteCoupleRaw) }.getOrNull()
-                ?: return Result.failure(IllegalStateException("Файл пространства повреждён. Проверьте, что выбрана общая папка OnlyForUs."))
-            val resolvedCoupleId = remoteJson.optString("id").takeIf { it.isNotBlank() }
-                ?: return Result.failure(IllegalStateException("В общей папке нет кода пространства. Попросите владельца повторно открыть доступ к правильной папке."))
             if (!resolvedCoupleId.equals(code, ignoreCase = true)) {
+                val discoveredPath = syncEngine.findSharedFolderPath(code)
+                if (discoveredPath != null) {
+                    normalizedFolder = discoveredPath
+                    remoteCoupleRaw = diskClient.downloadText("$normalizedFolder/couple.json")
+                    remoteJson = remoteCoupleRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    resolvedCoupleId = remoteJson?.optString("id")?.takeIf { it.isNotBlank() }
+                }
+            }
+
+            if (remoteCoupleRaw == null) {
                 return Result.failure(
                     IllegalStateException(
-                        "Код приглашения не совпадает с пространством в выбранной папке. Проверьте код и путь к общей папке Яндекс Диска.",
+                        "Не удалось найти общую папку OnlyForUs. Убедитесь, что приглашение Яндекс Диска принято и папка доступна вашему аккаунту.",
                     ),
                 )
             }
+            val verifiedRemoteJson = remoteJson
+                ?: return Result.failure(IllegalStateException("Файл пространства повреждён. Проверьте общую папку OnlyForUs."))
+            val verifiedCoupleId = resolvedCoupleId
+                ?: return Result.failure(IllegalStateException("В общей папке нет кода пространства OnlyForUs."))
+            if (!verifiedCoupleId.equals(code, ignoreCase = true)) {
+                return Result.failure(
+                    IllegalStateException(
+                        "Код приглашения не совпадает с пространством в найденной папке Яндекс Диска.",
+                    ),
+                )
+            }
+            val remoteJson = verifiedRemoteJson
+            val resolvedCoupleId = verifiedCoupleId
+            sessionStore.setSharedFolderPath(normalizedFolder)
 
             val existingLocal = dao.getCoupleSpace(resolvedCoupleId)
             val members = buildSet {
