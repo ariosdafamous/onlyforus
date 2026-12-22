@@ -42,10 +42,14 @@ class CoupleRepository(
     private val dao: OnlyForUsDao,
     val sessionStore: YandexSessionStore,
     private val currentUserId: String,
+    private val database: OnlyForUsDatabase = OnlyForUsDatabase.getInstance(appContext),
+    private val diskClient: YandexDiskClient =
+        YandexDiskClient(tokenProvider = { sessionStore.getAccessToken() }),
+    private val syncEngine: YandexDiskSyncEngine =
+        YandexDiskSyncEngine(appContext, dao, diskClient, sessionStore),
+    private val backgroundSyncEnqueuer: (String) -> Unit =
+        { CoupleSyncScheduler.enqueue(appContext, it) },
 ) {
-    private val database = OnlyForUsDatabase.getInstance(appContext)
-    private val diskClient = YandexDiskClient(tokenProvider = { sessionStore.getAccessToken() })
-    private val syncEngine = YandexDiskSyncEngine(appContext, dao, diskClient, sessionStore)
     private val backupManager = CoupleBackupManager(appContext, database)
     private val secureRandom = SecureRandom()
     private val codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -97,7 +101,7 @@ class CoupleRepository(
     // --- Sync ---
 
     fun enqueueBackgroundSync(coupleId: String) {
-        CoupleSyncScheduler.enqueue(appContext, coupleId)
+        backgroundSyncEnqueuer(coupleId)
     }
 
     fun cancelBackgroundSync(coupleId: String) {
@@ -384,6 +388,8 @@ class CoupleRepository(
             homePhotoRemoteName = remoteName,
             homePhotoLocalPath = localPath,
             homePhotoUpdatedAt = now,
+            homePhotoRevision = current.homePhotoRevision + 1L,
+            homePhotoAuthorUid = currentUserId,
             homePhotoDeletedAt = if (photoUri == null) now else null,
             revision = current.revision + 1L,
             updatedAt = now,
@@ -1008,6 +1014,37 @@ class CoupleRepository(
         val updated = local.copy(
             purchased = !local.purchased,
             revision = local.revision + 1L,
+            updatedAt = now,
+        )
+        database.withTransaction {
+            dao.upsertWishlistItem(updated)
+            enqueueWishlistEvent(coupleId, "UPDATE", updated)
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun updateWishlistItem(coupleId: String, item: WishlistItemDoc): Result<Unit> = try {
+        val title = item.title.trim().take(100)
+        require(title.isNotEmpty()) { "Название желания не может быть пустым" }
+        val current = dao.getWishlistItemById(item.id)
+            ?: return Result.failure(IllegalStateException("Позиция вишлиста не найдена"))
+        require(current.coupleId == coupleId) { "Позиция вишлиста принадлежит другой паре" }
+        require(current.deletedAt == null) { "Удалённую позицию нельзя изменить" }
+        val now = System.currentTimeMillis()
+        val updated = current.copy(
+            ownerPartner = item.ownerPartner,
+            memberUidsCsv = item.memberUids.filter { it.isNotBlank() }.distinct().joinToString(","),
+            title = title,
+            notes = item.notes.trim().take(240),
+            link = sanitizeHttpUrl(item.link),
+            priceHint = item.priceHint.trim().take(40),
+            priority = WishlistPriority.fromStored(item.priority).name,
+            purchased = item.purchased,
+            revision = current.revision + 1L,
             updatedAt = now,
         )
         database.withTransaction {

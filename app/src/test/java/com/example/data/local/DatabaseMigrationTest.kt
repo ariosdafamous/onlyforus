@@ -20,10 +20,10 @@ import org.robolectric.annotation.Config
 class DatabaseMigrationTest {
 
     @Test
-    fun upgradesVersionsOneThroughFourWithoutLosingLocalData() = runBlocking {
+    fun upgradesVersionsOneThroughFiveWithoutLosingLocalData() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
-        for (oldVersion in 1..4) {
+        for (oldVersion in 1..5) {
             val databaseName = "migration-v$oldVersion.db"
             context.deleteDatabase(databaseName)
             try {
@@ -40,6 +40,7 @@ class DatabaseMigrationTest {
                         OnlyForUsDatabase.MIGRATION_2_3,
                         OnlyForUsDatabase.MIGRATION_3_4,
                         OnlyForUsDatabase.MIGRATION_4_5,
+                        OnlyForUsDatabase.MIGRATION_5_6,
                     )
                     .allowMainThreadQueries()
                     .build()
@@ -61,6 +62,12 @@ class DatabaseMigrationTest {
                     assertEquals(
                         if (oldVersion >= 4) "home-photo.jpg" else null,
                         space.homePhotoRemoteName,
+                    )
+                    assertEquals(0L, space.homePhotoRevision)
+                    assertEquals("owner-1", space.homePhotoAuthorUid)
+                    assertEquals(
+                        if (oldVersion >= 4) "/tmp/home-photo.jpg" else null,
+                        space.homePhotoLocalPath,
                     )
 
                     val note = dao.getNoteById("migration-note")
