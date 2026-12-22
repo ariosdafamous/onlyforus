@@ -1,0 +1,117 @@
+package com.example.data.updates
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import com.example.BuildConfig
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.util.concurrent.TimeUnit
+import org.json.JSONObject
+
+data class GithubRelease(
+    val versionName: String,
+    val downloadUrl: String,
+    val releaseUrl: String,
+    val notes: String,
+)
+
+object GithubUpdateManager {
+    private const val RELEASE_API = "https://api.github.com/repos/ariosdafamous/onlyforus/releases/latest"
+    private const val APK_NAME = "OnlyForUs.apk"
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(90, TimeUnit.SECONDS)
+        .build()
+
+    fun checkForUpdate(): GithubRelease? {
+        val request = Request.Builder()
+            .url(RELEASE_API)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "OnlyForUs-Android")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error("GitHub вернул HTTP ${response.code}")
+            val json = JSONObject(response.body?.string() ?: error("Пустой ответ GitHub"))
+            val tag = json.optString("tag_name").removePrefix("v")
+            if (tag.isBlank() || compareVersions(tag, BuildConfig.VERSION_NAME) <= 0) return null
+
+            val assets = json.optJSONArray("assets") ?: error("В релизе нет APK")
+            var downloadUrl: String? = null
+            for (index in 0 until assets.length()) {
+                val asset = assets.getJSONObject(index)
+                if (asset.optString("name") == APK_NAME) {
+                    downloadUrl = asset.optString("browser_download_url")
+                    break
+                }
+            }
+            return GithubRelease(
+                versionName = tag,
+                downloadUrl = downloadUrl ?: error("В релизе нет файла $APK_NAME"),
+                releaseUrl = json.optString("html_url"),
+                notes = json.optString("body").take(1200),
+            )
+        }
+    }
+
+    fun downloadAndInstall(context: Context, release: GithubRelease): Boolean {
+        val request = Request.Builder()
+            .url(release.downloadUrl)
+            .header("User-Agent", "OnlyForUs-Android")
+            .build()
+        val directory = File(context.cacheDir, "updates").apply { mkdirs() }
+        val apk = File(directory, APK_NAME)
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error("Не удалось скачать APK: HTTP ${response.code}")
+            val body = response.body ?: error("GitHub вернул пустой APK")
+            if (body.contentLength() > 0L && body.contentLength() > 100L * 1024L * 1024L) {
+                error("Размер APK превышает 100 МБ")
+            }
+            body.byteStream().use { input ->
+                apk.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(settingsIntent)
+            return false
+        }
+
+        val apkUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apk,
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+        return true
+    }
+
+    private fun compareVersions(first: String, second: String): Int {
+        val left = first.split('.').map { it.toIntOrNull() ?: 0 }
+        val right = second.split('.').map { it.toIntOrNull() ?: 0 }
+        for (index in 0 until maxOf(left.size, right.size)) {
+            val a = left.getOrElse(index) { 0 }
+            val b = right.getOrElse(index) { 0 }
+            if (a != b) return a.compareTo(b)
+        }
+        return 0
+    }
+}

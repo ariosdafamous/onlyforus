@@ -181,3 +181,34 @@ jobs:
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: OnlyForUs-Release-APK
+          path: dist
+
+      - name: Rename APK for updater
+        run: mv dist/app-release.apk dist/OnlyForUs.apk
+
+      - name: Publish versioned release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.2
+          name: OnlyForUs 1.0.2
+          target_commitish: main
+          generate_release_notes: true
+          body: |
+            OnlyForUs 1.0.2
+
+            versionCode=3
+            versionName=1.0.2
+          files: dist/OnlyForUs.apk

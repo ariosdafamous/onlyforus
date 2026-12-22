@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import com.example.BuildConfig
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -50,6 +52,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import android.content.Intent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -123,6 +126,7 @@ fun ProfileSwitcherSheet(
     onPickStartDate: () -> Unit,
     onCodeCopied: () -> Unit,
     onSignOut: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -807,6 +811,14 @@ fun ProfileSwitcherSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(12.dp))
+            TextButton(
+                onClick = onCheckUpdates,
+                modifier = Modifier.fillMaxWidth().testTag("check_updates_button"),
+            ) {
+                Text("Проверить обновления")
+            }
+
             restoreBackupUri?.let { uri ->
                 AlertDialog(
                     onDismissRequest = { restoreBackupUri = null },
@@ -848,6 +860,14 @@ fun ProfileSwitcherSheet(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Выйти из Яндекс ID")
             }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "версия ${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
