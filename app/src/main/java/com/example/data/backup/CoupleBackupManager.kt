@@ -57,11 +57,13 @@ class CoupleBackupManager(
                         val pathColumn = when (table) {
                             "memories" -> "localPhotoPath"
                             "pending_sync_ops" -> "photoLocalPath"
+                            "couple_spaces" -> "homePhotoLocalPath"
                             else -> null
                         }
                         val pathIndex = pathColumn?.let(cursor::getColumnIndex) ?: -1
                         val remoteNameIndex = when (table) {
                             "memories", "pending_sync_ops" -> cursor.getColumnIndex("photoRemoteName")
+                            "couple_spaces" -> cursor.getColumnIndex("homePhotoRemoteName")
                             else -> -1
                         }
 
@@ -84,9 +86,9 @@ class CoupleBackupManager(
                                             "В очереди есть фотография для отправки, но её локальный файл недоступен. Сначала восстановите фото или завершите синхронизацию."
                                         }
                                     }
-                                    if (table == "memories" && !path.isNullOrBlank()) {
+                                    if (table in setOf("memories", "couple_spaces") && !path.isNullOrBlank()) {
                                         require(safeName != null && file?.isFile == true) {
-                                            "Не удалось включить локальную фотографию воспоминания в резервную копию."
+                                            "Не удалось включить фотографию в резервную копию."
                                         }
                                     }
                                     if (safeName != null && file?.isFile == true) {
@@ -199,10 +201,11 @@ class CoupleBackupManager(
                 "В резервной копии отсутствуют обязательные таблицы"
             }
 
-            val memoryDir = File(context.filesDir, "memories").apply { mkdirs() }
             val restoredMediaPaths = linkedMapOf<String, String>()
             stagedMedia.forEach { (remoteName, staged) ->
-                val destination = File(memoryDir, remoteName)
+                val directory = if (remoteName.startsWith("home_")) "home_photo" else "memories"
+                val targetDir = File(context.filesDir, directory).apply { mkdirs() }
+                val destination = File(targetDir, remoteName)
                 staged.copyTo(destination, overwrite = true)
                 restoredMediaPaths[remoteName] = destination.absolutePath
             }
@@ -233,8 +236,12 @@ class CoupleBackupManager(
                 }
 
                 restoredMediaPaths.forEach { (remoteName, path) ->
-                    db.execSQL("UPDATE memories SET localPhotoPath = ? WHERE photoRemoteName = ?", arrayOf(path, remoteName))
-                    db.execSQL("UPDATE pending_sync_ops SET photoLocalPath = ? WHERE photoRemoteName = ?", arrayOf(path, remoteName))
+                    if (remoteName.startsWith("home_")) {
+                        db.execSQL("UPDATE couple_spaces SET homePhotoLocalPath = ? WHERE homePhotoRemoteName = ?", arrayOf(path, remoteName))
+                    } else {
+                        db.execSQL("UPDATE memories SET localPhotoPath = ? WHERE photoRemoteName = ?", arrayOf(path, remoteName))
+                        db.execSQL("UPDATE pending_sync_ops SET photoLocalPath = ? WHERE photoRemoteName = ?", arrayOf(path, remoteName))
+                    }
                 }
                 db.setTransactionSuccessful()
             } finally {
