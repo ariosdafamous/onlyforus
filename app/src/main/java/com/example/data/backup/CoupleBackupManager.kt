@@ -148,7 +148,7 @@ class CoupleBackupManager(
                             entry.name == "data.json" -> {
                                 dataBytes = readBounded(zip, MAX_DATA_BYTES)
                             }
-                            entry.name.startsWith("media/") && entry.name.endsWith(".bin") -> {
+                            entry.name.startsWith("media/") && !entry.isDirectory -> {
                                 val remoteName = entry.name.removePrefix("media/")
                                 require(remoteName.matches(Regex("[A-Za-z0-9._-]{4,120}"))) { "Недопустимое имя файла в архиве" }
                                 val bytes = readBounded(zip, MAX_MEDIA_FILE_BYTES)
