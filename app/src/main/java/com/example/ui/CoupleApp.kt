@@ -124,6 +124,7 @@ fun CoupleApp(
     themeStyle: ThemeStyle,
     onThemeStyleChange: (ThemeStyle) -> Unit,
     onSignOut: () -> Unit,
+    onCheckUpdates: () -> Unit,
 ) {
     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
@@ -208,6 +209,7 @@ fun CoupleApp(
                     themeStyle = themeStyle,
                     onThemeStyleChange = onThemeStyleChange,
                     onSignOut = cancelAndSignOut,
+                    onCheckUpdates = onCheckUpdates,
                 )
             }
         }
@@ -223,6 +225,7 @@ private fun CoupleReadyScaffold(
     themeStyle: ThemeStyle,
     onThemeStyleChange: (ThemeStyle) -> Unit,
     onSignOut: () -> Unit,
+    onCheckUpdates: () -> Unit,
 ) {
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var showProfileSheet by remember { mutableStateOf(false) }
@@ -532,6 +535,7 @@ private fun CoupleReadyScaffold(
                 viewModel.notifyCodeCopied()
             },
             onSignOut = onSignOut,
+            onCheckUpdates = onCheckUpdates,
             onDismiss = {
                 aiViewModel.dismissGigaChatMessage()
                 showProfileSheet = false
