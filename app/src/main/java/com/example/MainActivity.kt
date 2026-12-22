@@ -5,12 +5,24 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextAlign
+import com.example.data.updates.GithubRelease
+import com.example.data.updates.GithubUpdateManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -54,6 +66,54 @@ private fun AppContent(
     onThemeStyleChange: (ThemeStyle) -> Unit,
 ) {
     val context = LocalContext.current
+    val updateScope = rememberCoroutineScope()
+    var availableUpdate by remember { mutableStateOf<GithubRelease?>(null) }
+    var updateMessage by remember { mutableStateOf<String?>(null) }
+    var isCheckingUpdates by remember { mutableStateOf(false) }
+    var isInstallingUpdate by remember { mutableStateOf(false) }
+
+    fun checkForUpdates(showStatus: Boolean) {
+        if (isCheckingUpdates) return
+        isCheckingUpdates = true
+        updateScope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) { GithubUpdateManager.checkForUpdate() }
+                availableUpdate = found
+                if (found == null && showStatus) {
+                    updateMessage = "У вас установлена последняя версия."
+                }
+            } catch (error: Exception) {
+                if (showStatus) {
+                    updateMessage = "Не удалось проверить обновления: ${error.message ?: "ошибка сети"}"
+                }
+            } finally {
+                isCheckingUpdates = false
+            }
+        }
+    }
+
+    fun installAvailableUpdate() {
+        val release = availableUpdate ?: return
+        if (isInstallingUpdate) return
+        isInstallingUpdate = true
+        updateScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    GithubUpdateManager.downloadAndInstall(context.applicationContext, release)
+                }
+                availableUpdate = null
+            } catch (error: Exception) {
+                updateMessage = "Не удалось установить обновление: ${error.message ?: "ошибка"}"
+            } finally {
+                isInstallingUpdate = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        checkForUpdates(showStatus = false)
+    }
+
     val sessionStore = remember(context) { YandexSessionStore(context.applicationContext) }
     var session by remember { mutableStateOf(sessionStore.getSession()) }
 
@@ -96,7 +156,51 @@ private fun AppContent(
                     sessionStore.clearSession()
                     session = null
                 },
+                onCheckUpdates = { checkForUpdates(showStatus = true) },
             )
         }
+    }
+
+    availableUpdate?.let { release ->
+        AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            title = { Text("Доступно обновление") },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    Text("OnlyForUs ${release.versionName}")
+                    if (release.notes.isNotBlank()) {
+                        Text(
+                            text = release.notes,
+                            textAlign = TextAlign.Start,
+                        )
+                    }
+                    if (isInstallingUpdate) {
+                        Text("Скачиваем APK…")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { installAvailableUpdate() },
+                    enabled = !isInstallingUpdate,
+                ) {
+                    Text(if (isInstallingUpdate) "Подождите…" else "Скачать и установить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableUpdate = null }) { Text("Позже") }
+            },
+        )
+    }
+
+    updateMessage?.let { message ->
+        AlertDialog(
+            onDismissRequest = { updateMessage = null },
+            title = { Text("Обновления OnlyForUs") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { updateMessage = null }) { Text("Закрыть") }
+            },
+        )
     }
 }
