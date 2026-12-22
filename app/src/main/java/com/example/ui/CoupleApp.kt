@@ -531,7 +531,7 @@ private fun CoupleReadyScaffold(
             onCodeCopied = {
                 viewModel.notifyCodeCopied()
             },
-            onSignOut = cancelAndSignOut,
+            onSignOut = onSignOut,
             onDismiss = {
                 aiViewModel.dismissGigaChatMessage()
                 showProfileSheet = false
