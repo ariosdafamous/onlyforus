@@ -246,7 +246,7 @@ class YandexDiskSyncEngine(
             homePhotoRemoteName = if (local == null || json.optLong("homePhotoUpdatedAt", 0L) > local.homePhotoUpdatedAt) sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null }) else local.homePhotoRemoteName,
             homePhotoLocalPath = if (local == null || json.optLong("homePhotoUpdatedAt", 0L) > local.homePhotoUpdatedAt) {
                 val remoteName = sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null })
-                if (remoteName != null && remoteName == local?.homePhotoRemoteName) local.homePhotoLocalPath else null
+                if (remoteName != null && remoteName == local?.homePhotoRemoteName) local?.homePhotoLocalPath else null
             } else local.homePhotoLocalPath,
             homePhotoUpdatedAt = maxOf(local?.homePhotoUpdatedAt ?: 0L, json.optLong("homePhotoUpdatedAt", 0L)),
             homePhotoDeletedAt = if (local == null || json.optLong("homePhotoUpdatedAt", 0L) > local.homePhotoUpdatedAt) {
