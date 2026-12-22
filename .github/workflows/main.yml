@@ -26,7 +26,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Read app version
         id: app_version
@@ -200,7 +200,7 @@ jobs:
 
       - name: Upload PR Debug APK
         if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OnlyForUs-PR-Debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
@@ -209,7 +209,7 @@ jobs:
 
       - name: Upload Release APK
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OnlyForUs-Release-APK
           path: app/build/outputs/apk/release/app-release.apk
@@ -225,10 +225,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Download signed APK artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: OnlyForUs-Release-APK
           path: dist
@@ -254,7 +254,7 @@ jobs:
         run: mv dist/app-release.apk "dist/OnlyForUs-${APP_VERSION}.apk"
 
       - name: Publish versioned release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.build.outputs.version_name }}
           name: OnlyForUs ${{ needs.build.outputs.version_name }}
