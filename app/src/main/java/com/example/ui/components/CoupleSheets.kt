@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import com.example.BuildConfig
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -123,6 +125,7 @@ fun ProfileSwitcherSheet(
     onPickStartDate: () -> Unit,
     onCodeCopied: () -> Unit,
     onSignOut: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -807,6 +810,14 @@ fun ProfileSwitcherSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(12.dp))
+            TextButton(
+                onClick = onCheckUpdates,
+                modifier = Modifier.fillMaxWidth().testTag("check_updates_button"),
+            ) {
+                Text("Проверить обновления")
+            }
+
             restoreBackupUri?.let { uri ->
                 AlertDialog(
                     onDismissRequest = { restoreBackupUri = null },
@@ -848,6 +859,14 @@ fun ProfileSwitcherSheet(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Выйти из Яндекс ID")
             }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "версия ${BuildConfig.VERSION_NAME}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
