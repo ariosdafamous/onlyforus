@@ -26,6 +26,9 @@ import java.util.zip.ZipOutputStream
 class CoupleBackupManager(
     private val context: Context,
     private val database: OnlyForUsDatabase,
+    private val renameFile: (File, File) -> Unit = { source, destination ->
+        Os.rename(source.absolutePath, destination.absolutePath)
+    },
 ) {
     private data class MediaRestore(
         val destination: File,
@@ -248,13 +251,13 @@ class CoupleBackupManager(
 
                     staged.copyTo(installFile, overwrite = false)
                     if (rollbackFile != null) {
-                        Os.rename(destination.absolutePath, rollbackFile.absolutePath)
+                        renameFile(destination, rollbackFile)
                     }
                     try {
-                        Os.rename(installFile.absolutePath, destination.absolutePath)
+                        renameFile(installFile, destination)
                     } catch (error: Exception) {
                         rollbackFile?.let {
-                            Os.rename(it.absolutePath, destination.absolutePath)
+                            renameFile(it, destination)
                         }
                         installFile.delete()
                         throw error
@@ -324,10 +327,7 @@ class CoupleBackupManager(
         installedMedia.asReversed().forEach { restore ->
             val rollbackSucceeded = runCatching {
                 if (restore.rollbackFile?.isFile == true) {
-                    Os.rename(
-                        restore.rollbackFile.absolutePath,
-                        restore.destination.absolutePath,
-                    )
+                    renameFile(restore.rollbackFile, restore.destination)
                 } else {
                     restore.destination.delete()
                 }

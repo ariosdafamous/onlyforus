@@ -21,6 +21,7 @@
   - временные staging-файлы очищаются при успехе и ошибке.
   - независимый review выявил и исправил риск удаления оригинального media при сбое самого rollback.
   - атомарный rename переведён с API 26 `Files.move` на `android.system.Os.rename` для minSdk 24.
+  - тестовый seam для rename добавлен для портируемых Robolectric-тестов; production остаётся на `Os.rename`.
 - `app/src/main/res/xml/backup_rules.xml`
   - исключены Room database, SharedPreferences и локальные директории media из Android full backup.
 - `app/src/main/res/xml/data_extraction_rules.xml`

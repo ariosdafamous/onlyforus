@@ -70,7 +70,7 @@ class CoupleBackupManagerTest {
             )
 
             val originalArchive = File(context.cacheDir, "rollback-original.zip")
-            val manager = CoupleBackupManager(context, database)
+            val manager = CoupleBackupManager(context, database, ::portableRename)
             assertTrue(manager.exportTo(Uri.fromFile(originalArchive)).isSuccess)
 
             val invalidArchive = File(context.cacheDir, "rollback-invalid.zip")
@@ -190,7 +190,7 @@ class CoupleBackupManagerTest {
             )
 
             val archive = File(context.cacheDir, "onlyforus-test-backup.zip")
-            val manager = CoupleBackupManager(context, database)
+            val manager = CoupleBackupManager(context, database, ::portableRename)
             assertTrue(manager.exportTo(Uri.fromFile(archive)).isSuccess)
 
             database.openHelper.writableDatabase.execSQL("DELETE FROM user_profiles")
@@ -254,4 +254,10 @@ class CoupleBackupManagerTest {
         MessageDigest.getInstance("SHA-256")
             .digest(bytes)
             .joinToString("") { "%02x".format(it) }
+
+    private fun portableRename(source: File, destination: File) {
+        require(source.renameTo(destination)) {
+            "Не удалось заменить ${destination.name}"
+        }
+    }
 }
