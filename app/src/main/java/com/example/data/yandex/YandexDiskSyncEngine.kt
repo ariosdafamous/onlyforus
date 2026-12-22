@@ -116,17 +116,11 @@ class YandexDiskSyncEngine(
                     }
                 }
 
-                // 5. Recompute deterministic hug count from deduplicated hug events + local baseline
+                // 5. Refresh the metadata snapshot. Hug counts are updated atomically
+                // with their deduplication markers, so a global event count is unnecessary.
                 currentStep = "uploadCoupleSnapshot"
                 dao.getCoupleSpace(coupleId)?.let { localCouple ->
-                    val hugEventsCount = dao.countProcessedHugs()
-                    if (hugEventsCount > localCouple.hugCount) {
-                        dao.upsertCoupleSpace(localCouple.copy(hugCount = hugEventsCount))
-                    }
-                    // Refresh couple.json snapshot
-                    diskClient.uploadText(coupleFile, serializeCoupleSnapshot(localCouple.copy(
-                        hugCount = maxOf(localCouple.hugCount, hugEventsCount),
-                    )))
+                    diskClient.uploadText(coupleFile, serializeCoupleSnapshot(localCouple))
                 }
 
                 // 6. Download missing memory photos from Yandex Disk media/
