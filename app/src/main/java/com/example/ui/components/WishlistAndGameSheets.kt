@@ -61,6 +61,7 @@ import com.example.data.GamePlatform
 import com.example.data.GameStatus
 import com.example.data.GeneratedGameSuggestion
 import com.example.data.Partner
+import com.example.data.WishlistItemDoc
 import com.example.data.WishlistPriority
 import com.example.ui.AiGamesUiState
 
@@ -68,16 +69,29 @@ import com.example.ui.AiGamesUiState
 @Composable
 fun AddWishlistItemSheet(
     defaultOwner: Partner,
-    onSave: (owner: Partner, title: String, notes: String, link: String, priceHint: String, priority: WishlistPriority) -> Unit,
+    initialItem: WishlistItemDoc? = null,
+    onSave: (
+        owner: Partner,
+        title: String,
+        notes: String,
+        link: String,
+        priceHint: String,
+        priority: WishlistPriority,
+        initialItem: WishlistItemDoc?,
+    ) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var owner by remember { mutableStateOf(defaultOwner) }
-    var title by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
-    var link by remember { mutableStateOf("") }
-    var priceHint by remember { mutableStateOf("") }
-    var priority by remember { mutableStateOf(WishlistPriority.HIGH) }
+    var owner by remember(initialItem) {
+        mutableStateOf(initialItem?.let { Partner.fromStored(it.ownerPartner) } ?: defaultOwner)
+    }
+    var title by remember(initialItem) { mutableStateOf(initialItem?.title.orEmpty()) }
+    var notes by remember(initialItem) { mutableStateOf(initialItem?.notes.orEmpty()) }
+    var link by remember(initialItem) { mutableStateOf(initialItem?.link.orEmpty()) }
+    var priceHint by remember(initialItem) { mutableStateOf(initialItem?.priceHint.orEmpty()) }
+    var priority by remember(initialItem) {
+        mutableStateOf(initialItem?.let { WishlistPriority.fromStored(it.priority) } ?: WishlistPriority.HIGH)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -102,7 +116,11 @@ fun AddWishlistItemSheet(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = stringResource(R.string.wishlist_new_title),
+                    text = if (initialItem == null) {
+                        stringResource(R.string.wishlist_new_title)
+                    } else {
+                        "Редактировать желание"
+                    },
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
@@ -181,7 +199,7 @@ fun AddWishlistItemSheet(
             Spacer(modifier = Modifier.height(4.dp))
             Button(
                 onClick = {
-                    onSave(owner, title, notes, link, priceHint, priority)
+                    onSave(owner, title, notes, link, priceHint, priority, initialItem)
                     onDismiss()
                 },
                 enabled = title.trim().isNotEmpty(),
@@ -191,7 +209,7 @@ fun AddWishlistItemSheet(
                     .height(50.dp)
                     .testTag("wishlist_save_button"),
             ) {
-                Text(stringResource(R.string.action_save))
+                Text(if (initialItem == null) stringResource(R.string.action_save) else "Сохранить изменения")
             }
         }
     }

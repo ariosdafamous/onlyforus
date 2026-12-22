@@ -701,8 +701,8 @@ class YandexDiskSyncEngine(
         local: WishlistItemEntity,
         remote: WishlistItemEntity,
     ): Boolean {
-        if (remote.revision != local.revision) return remote.revision > local.revision
         if ((remote.deletedAt != null) != (local.deletedAt != null)) return remote.deletedAt != null
+        if (remote.revision != local.revision) return remote.revision > local.revision
         if (remote.authorUid != local.authorUid) return remote.authorUid > local.authorUid
         if (remote.updatedAt != local.updatedAt) return remote.updatedAt > local.updatedAt
         return wishlistTieBreakKey(remote) > wishlistTieBreakKey(local)

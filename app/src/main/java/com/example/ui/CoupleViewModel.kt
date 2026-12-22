@@ -788,6 +788,18 @@ class CoupleViewModel(
         }
     }
 
+    fun updateWishlistItem(item: WishlistItemDoc) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.updateWishlistItem(ready.coupleId, item)
+                .onSuccess {
+                    _toastEvents.tryEmit("Желание обновлено")
+                    triggerBackgroundSync(ready.coupleId)
+                }
+                .onFailure { _toastEvents.tryEmit("Не удалось обновить желание") }
+        }
+    }
+
     fun toggleWishlistPurchased(item: WishlistItemDoc) {
         val ready = currentReady ?: return
         viewModelScope.launch {
