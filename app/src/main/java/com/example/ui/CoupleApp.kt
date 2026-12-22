@@ -243,6 +243,10 @@ private fun CoupleReadyScaffold(
     var showHelpPingSheet by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
+    val homePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+        onResult = { uri -> if (uri != null) viewModel.setHomePhoto(uri) },
+    )
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { },
@@ -444,6 +448,8 @@ private fun CoupleReadyScaffold(
                                 },
                                 onHelpPingClick = { showHelpPingSheet = true },
                                 onDismissHelpPing = viewModel::dismissHelpPing,
+                                onPickHomePhoto = { homePhotoPicker.launch("image/*") },
+                                onDeleteHomePhoto = { viewModel.setHomePhoto(null) },
                             )
 
                             AppTab.NOTES -> NotesScreen(
