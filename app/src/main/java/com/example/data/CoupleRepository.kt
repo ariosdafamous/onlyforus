@@ -148,6 +148,11 @@ class CoupleRepository(
         if (check.isFailure) {
             return Result.failure(check.exceptionOrNull() ?: Exception("Не удалось открыть папку на Яндекс Диске"))
         }
+        if (check.getOrNull() != true) {
+            return Result.failure(
+                IllegalStateException("Папка «$normalized» не найдена или недоступна. Проверьте путь к принятой общей папке Яндекс Диска."),
+            )
+        }
         _syncStatus.update { it.copy(sharedFolderPath = normalized, isFolderConnected = true) }
         enqueueBackgroundSync(coupleId)
         return syncNow(coupleId)
