@@ -190,12 +190,6 @@ class CoupleViewModel(
         }
     }
 
-    init {
-        runCatching {
-            connectivityManager.registerDefaultNetworkCallback(networkCallback)
-        }.onFailure { Log.w(TAG, "Could not register network callback", it) }
-    }
-
     override fun onCleared() {
         runCatching {
             connectivityManager.unregisterNetworkCallback(networkCallback)
@@ -329,6 +323,12 @@ class CoupleViewModel(
 
     private val currentReady: CoupleUiState?
         get() = (screenState.value as? CoupleScreenState.Ready)?.data
+
+    init {
+        runCatching {
+            connectivityManager.registerDefaultNetworkCallback(networkCallback)
+        }.onFailure { Log.w(TAG, "Could not register network callback", it) }
+    }
 
     // --- Sync ---
 
