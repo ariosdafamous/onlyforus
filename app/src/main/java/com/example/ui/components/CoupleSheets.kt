@@ -790,7 +790,7 @@ fun ProfileSwitcherSheet(
                     }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Monet берёт цвета обоев и следует системной теме. AMOLED включается только в тёмной теме.",
+                        text = "Monet берёт цвета обоев и следует системной теме. Monet AMOLED всегда тёмная: чёрный фон независимо от настроек Android.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

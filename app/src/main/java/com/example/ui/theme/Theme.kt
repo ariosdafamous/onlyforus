@@ -132,23 +132,22 @@ fun CoupleTheme(
 ) {
     val context = LocalContext.current
     val supportsDynamicColor = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val effectiveDarkTheme = darkTheme || themeStyle == ThemeStyle.MONET_AMOLED
 
     val colorScheme = when (themeStyle) {
-        ThemeStyle.CLASSIC -> if (darkTheme) DarkCoupleColors else LightCoupleColors
+        ThemeStyle.CLASSIC -> if (effectiveDarkTheme) DarkCoupleColors else LightCoupleColors
 
         ThemeStyle.MONET -> when {
-            supportsDynamicColor && darkTheme -> dynamicDarkColorScheme(context)
-            supportsDynamicColor && !darkTheme -> dynamicLightColorScheme(context)
-            darkTheme -> DarkCoupleColors
+            supportsDynamicColor && effectiveDarkTheme -> dynamicDarkColorScheme(context)
+            supportsDynamicColor -> dynamicLightColorScheme(context)
+            effectiveDarkTheme -> DarkCoupleColors
             else -> LightCoupleColors
         }
 
-        // Monet AMOLED strictly applies true black ONLY when the system is in dark theme.
+        // Monet AMOLED always uses Android dynamic dark colors on a true-black background.
         ThemeStyle.MONET_AMOLED -> when {
-            darkTheme && supportsDynamicColor -> dynamicDarkColorScheme(context).toAmoled()
-            darkTheme -> DarkCoupleColors.toAmoled()
-            supportsDynamicColor -> dynamicLightColorScheme(context)
-            else -> LightCoupleColors
+            supportsDynamicColor -> dynamicDarkColorScheme(context).toAmoled()
+            else -> DarkCoupleColors.toAmoled()
         }
     }
 

@@ -76,6 +76,7 @@ import com.example.data.DateUtils
 import com.example.data.MoodType
 import com.example.data.NotePaperTint
 import com.example.data.Partner
+import com.example.data.SyncStatus
 import com.example.ui.AiTextUiState
 import com.example.ui.CoupleUiState
 import com.example.ui.components.AuthorSwitchChip
@@ -131,6 +132,8 @@ private fun HomePhotoTile(path: String?, onPick: () -> Unit, onDelete: () -> Uni
 fun HomeScreen(
     uiState: CoupleUiState,
     dailyQuestionState: AiTextUiState,
+    syncStatus: SyncStatus,
+    onSyncClick: () -> Unit,
     onAskDailyQuestion: () -> Unit,
     onSwitchProfileClick: () -> Unit,
     onPickStartDateClick: () -> Unit,
@@ -211,6 +214,48 @@ fun HomeScreen(
                     onPick = onPickHomePhoto,
                     onDelete = onDeleteHomePhoto,
                 )
+            }
+        }
+
+        item {
+            val statusText: String
+            val statusMark: String
+            val statusColor = when {
+                syncStatus.isSyncing -> MaterialTheme.colorScheme.primary
+                !syncStatus.isNetworkAvailable && (syncStatus.pendingOpsCount > 0 || syncStatus.lastSyncedAt == 0L) -> MaterialTheme.colorScheme.tertiary
+                syncStatus.lastError != null -> MaterialTheme.colorScheme.error
+                syncStatus.pendingOpsCount > 0 -> MaterialTheme.colorScheme.tertiary
+                else -> MaterialTheme.colorScheme.secondary
+            }
+            when {
+                syncStatus.isSyncing -> { statusText = "Синхронизация…"; statusMark = "↻" }
+                !syncStatus.isNetworkAvailable && (syncStatus.pendingOpsCount > 0 || syncStatus.lastSyncedAt == 0L) -> { statusText = "Ожидает сети"; statusMark = "⌁" }
+                syncStatus.lastError != null -> { statusText = "Ошибка синхронизации · нажми, чтобы повторить"; statusMark = "!" }
+                syncStatus.pendingOpsCount > 0 -> { statusText = "Ожидает синхронизации"; statusMark = "…" }
+                else -> { statusText = "Синхронизировано"; statusMark = "✓" }
+            }
+            Surface(
+                modifier = Modifier.fillMaxWidth().clickable(onClick = onSyncClick).testTag("home_sync_status"),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(statusMark, color = statusColor, style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(statusText, color = statusColor, style = MaterialTheme.typography.labelLarge)
+                        if (syncStatus.pendingOpsCount > 0) {
+                            Text(
+                                "в очереди: ${syncStatus.pendingOpsCount}",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
             }
         }
 

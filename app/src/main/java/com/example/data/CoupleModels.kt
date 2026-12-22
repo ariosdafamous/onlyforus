@@ -146,4 +146,5 @@ data class SyncStatus(
     val lastError: String? = null,
     val sharedFolderPath: String = "disk:/OnlyForUs",
     val isFolderConnected: Boolean = false,
+    val isNetworkAvailable: Boolean = true,
 )

@@ -203,11 +203,29 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download signed APK artifact
         uses: actions/download-artifact@v4
         with:
           name: OnlyForUs-Release-APK
           path: dist
+
+      - name: Read Russian release notes
+        env:
+          APP_VERSION: ${{ needs.build.outputs.version_name }}
+        run: |
+          {
+            echo "## Что нового в OnlyForUs ${APP_VERSION}"
+            echo
+            awk -v version="## [${APP_VERSION}]" '
+              $0 == version { found=1; next }
+              found && /^## / { exit }
+              found { print }
+              END { if (!found) exit 2 }
+            ' CHANGELOG.md
+          } > dist/release-notes.md
 
       - name: Rename APK for updater
         env:
@@ -220,9 +238,6 @@ jobs:
           tag_name: v${{ needs.build.outputs.version_name }}
           name: OnlyForUs ${{ needs.build.outputs.version_name }}
           target_commitish: main
-          generate_release_notes: true
-          body: |
-            OnlyForUs ${{ needs.build.outputs.version_name }}
-
-            APK filename includes the app version.
+          generate_release_notes: false
+          body_path: dist/release-notes.md
           files: dist/OnlyForUs-${{ needs.build.outputs.version_name }}.apk
