@@ -3,8 +3,10 @@ package com.example.ui.screens
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CardGiftcard
@@ -40,6 +44,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -77,7 +84,38 @@ import com.example.ui.components.moodIcon
 import com.example.ui.components.moodTint
 import com.example.ui.components.notePaperColor
 import com.example.ui.components.specialDateIcon
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+@Composable
+private fun HomePhotoTile(path: String?, onPick: () -> Unit, onDelete: () -> Unit) {
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, path) {
+        value = withContext(Dispatchers.IO) { path?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() } }
+    }
+    val shape = RoundedCornerShape(20.dp)
+    Box(
+        modifier = Modifier.size(124.dp).clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onPick).testTag("home_photo_tile"),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(bitmap = bitmap!!, contentDescription = "Общая фотография пары",
+                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Icon(imageVector = Icons.Rounded.AddPhotoAlternate, contentDescription = "Добавить фотографию",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(34.dp))
+        }
+        if (path != null) {
+            IconButton(onClick = onDelete, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                .size(32.dp).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f), CircleShape)) {
+                Icon(imageVector = Icons.Rounded.Close, contentDescription = "Удалить фотографию",
+                    tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
 
 @Composable
 fun HomeScreen(
@@ -96,6 +134,8 @@ fun HomeScreen(
     onAddDateClick: () -> Unit,
     onHelpPingClick: () -> Unit,
     onDismissHelpPing: () -> Unit,
+    onPickHomePhoto: () -> Unit,
+    onDeleteHomePhoto: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
@@ -142,6 +182,24 @@ fun HomeScreen(
                 AuthorSwitchChip(
                     activePartner = uiState.activePartner,
                     onClick = onSwitchProfileClick,
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("наше фото", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
+                    Text("общая картинка для вас двоих", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                HomePhotoTile(
+                    path = uiState.couple.homePhotoLocalPath,
+                    onPick = onPickHomePhoto,
+                    onDelete = onDeleteHomePhoto,
                 )
             }
         }
