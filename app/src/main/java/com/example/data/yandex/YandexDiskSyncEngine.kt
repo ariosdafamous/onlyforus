@@ -53,24 +53,37 @@ class YandexDiskSyncEngine(
         withContext(Dispatchers.IO) {
             var currentStep = "init"
             try {
-                val root = sessionStore.getSharedFolderPath()
-                val changesDir = "$root/changes"
-                val mediaDir = "$root/media"
-                val coupleFile = "$root/couple.json"
-
-                // A missing root must never be silently created during sync:
-                // that can split two partners into separate personal folders.
+                var root = sessionStore.getSharedFolderPath()
                 currentStep = "verifySharedFolder($root)"
-                check(diskClient.folderExists(root)) {
-                    "Общая папка «$root» не найдена. Проверьте путь к принятой общей папке Яндекс Диска."
+                var initialSnapshot = if (diskClient.folderExists(root)) {
+                    diskClient.downloadText("$root/couple.json")
+                } else {
+                    null
+                }
+                val currentSnapshotMatches = initialSnapshot?.let { raw ->
+                    runCatching { JSONObject(raw).optString("id").equals(coupleId, ignoreCase = true) }
+                        .getOrDefault(false)
+                } == true
+                if (!currentSnapshotMatches) {
+                    currentStep = "discoverSharedFolder"
+                    val discoveredPath = findSharedFolderPath(coupleId)
+                    if (discoveredPath != null) {
+                        root = discoveredPath
+                        sessionStore.setSharedFolderPath(root)
+                        initialSnapshot = diskClient.downloadText("$root/couple.json")
+                    }
+                }
+                check(initialSnapshot != null) {
+                    "Не удалось найти общую папку OnlyForUs с кодом этой пары. Проверьте, что приглашение Яндекс Диска принято."
                 }
                 currentStep = "verifyCoupleSnapshot"
-                val initialSnapshot = diskClient.downloadText(coupleFile)
-                    ?: error("В выбранной папке нет couple.json. Это не подключённое пространство OnlyForUs.")
                 val initialJson = JSONObject(initialSnapshot)
                 check(initialJson.optString("id").equals(coupleId, ignoreCase = true)) {
                     "В выбранной общей папке находится другое пространство OnlyForUs. Синхронизация остановлена."
                 }
+                val changesDir = "$root/changes"
+                val mediaDir = "$root/media"
+                val coupleFile = "$root/couple.json"
                 applyRemoteCoupleSnapshot(coupleId, initialSnapshot)
 
                 // Create only app-owned subfolders after the shared root and couple ID are verified.
@@ -190,27 +203,80 @@ class YandexDiskSyncEngine(
             try {
                 val normalized = YandexSessionStore.normalizeDiskFolderPath(folderPath)
                 val exists = diskClient.folderExists(normalized)
-                if (!exists) return@withContext Result.success(false)
-
-                val rawSnapshot = diskClient.downloadText("$normalized/couple.json")
-                    ?: return@withContext Result.failure(
-                        IllegalStateException("В папке нет couple.json. Выберите именно принятую общую папку OnlyForUs."),
-                    )
-                val remoteId = runCatching { JSONObject(rawSnapshot).optString("id") }.getOrNull()
-                if (remoteId.isNullOrBlank() || !remoteId.equals(coupleId, ignoreCase = true)) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Код пространства в этой папке не совпадает с текущей парой."),
-                    )
+                val rawSnapshot = if (exists) diskClient.downloadText("$normalized/couple.json") else null
+                val remoteId = rawSnapshot?.let {
+                    runCatching { JSONObject(it).optString("id") }.getOrNull()
+                }
+                if (!remoteId.isNullOrBlank() && remoteId.equals(coupleId, ignoreCase = true)) {
+                    sessionStore.setSharedFolderPath(normalized)
+                    return@withContext Result.success(true)
                 }
 
-                sessionStore.setSharedFolderPath(normalized)
-                Result.success(true)
+                val discoveredPath = findSharedFolderPath(coupleId)
+                if (discoveredPath != null) {
+                    sessionStore.setSharedFolderPath(discoveredPath)
+                    return@withContext Result.success(true)
+                }
+
+                if (!exists) return@withContext Result.success(false)
+                if (rawSnapshot == null) {
+                    return@withContext Result.failure(
+                        IllegalStateException("В папке нет couple.json. Выберите принятую общую папку OnlyForUs."),
+                    )
+                }
+                Result.failure(
+                    IllegalStateException("В этой папке нет пространства с кодом текущей пары."),
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Result.failure(Exception(friendlyNetworkError(e), e))
             }
         }
+
+    /**
+     * Finds the accepted shared folder on this account. Yandex Disk mounts an
+     * invited shared folder as a copy, so its path can differ from the owner's.
+     * We identify the correct folder by the couple ID stored in couple.json,
+     * not by assuming both accounts have the same path.
+     */
+    suspend fun findSharedFolderPath(coupleId: String): String? = withContext(Dispatchers.IO) {
+        val candidates = linkedSetOf(
+            YandexSessionStore.normalizeDiskFolderPath(sessionStore.getSharedFolderPath()),
+            "disk:/onlyforuscloud",
+            "disk:/onlyforus/onlyforuscloud",
+        )
+
+        for (candidate in candidates) {
+            if (!diskClient.folderExists(candidate)) continue
+            val snapshot = diskClient.downloadText("$candidate/couple.json") ?: continue
+            val remoteId = runCatching { JSONObject(snapshot).optString("id") }.getOrNull()
+            if (remoteId.equals(coupleId, ignoreCase = true)) return@withContext candidate
+        }
+
+        val rootItems = diskClient.listFiles("disk:/")
+        for (item in rootItems.filter { it.type == "dir" }) {
+            when (item.name.lowercase()) {
+                "onlyforuscloud" -> candidates.add(YandexSessionStore.normalizeDiskFolderPath(item.path))
+                "onlyforus" -> {
+                    val parentPath = YandexSessionStore.normalizeDiskFolderPath(item.path)
+                    diskClient.listFiles(parentPath)
+                        .filter { it.type == "dir" && it.name.equals("onlyforuscloud", ignoreCase = true) }
+                        .forEach { child ->
+                            candidates.add(YandexSessionStore.normalizeDiskFolderPath(child.path))
+                        }
+                }
+            }
+        }
+
+        for (candidate in candidates) {
+            if (!diskClient.folderExists(candidate)) continue
+            val snapshot = diskClient.downloadText("$candidate/couple.json") ?: continue
+            val remoteId = runCatching { JSONObject(snapshot).optString("id") }.getOrNull()
+            if (remoteId.equals(coupleId, ignoreCase = true)) return@withContext candidate
+        }
+        null
+    }
 
     suspend fun initializeCoupleSpace(folderPath: String, couple: CoupleSpaceEntity): Result<Unit> =
         withContext(Dispatchers.IO) {

@@ -351,12 +351,17 @@ fun ProfileSwitcherSheet(
                             value = folderDraft,
                             onValueChange = { folderDraft = it },
                             label = { Text("Путь к общей папке") },
-                            placeholder = { Text("disk:/OnlyForUs") },
+                            placeholder = { Text("disk:/...") },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("profile_folder_path_input"),
+                        )
+                        Text(
+                            text = "Путь к общей папке может отличаться на двух аккаунтах. Если указанный путь не подходит, приложение попробует найти папку по коду вашей пары.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(
