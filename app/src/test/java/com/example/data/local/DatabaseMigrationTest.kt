@@ -202,13 +202,23 @@ class DatabaseMigrationTest {
             )
 
             if (version >= 2) {
-                // A fresh install on v2/v3 had these columns without SQL defaults.
-                columns += listOf(
-                    "`helpPingAt` INTEGER NOT NULL",
-                    "`helpPingMessage` TEXT NOT NULL",
-                    "`helpPingError` TEXT NOT NULL",
-                    "`helpPingSeenAt` INTEGER NOT NULL",
-                )
+                // Fresh v2-v4 databases lacked SQL defaults; v5 was rebuilt by 4→5.
+                val defaults = if (version >= 5) {
+                    listOf(
+                        "`helpPingAt` INTEGER NOT NULL DEFAULT 0",
+                        "`helpPingMessage` TEXT NOT NULL DEFAULT ''",
+                        "`helpPingError` TEXT NOT NULL DEFAULT ''",
+                        "`helpPingSeenAt` INTEGER NOT NULL DEFAULT 0",
+                    )
+                } else {
+                    listOf(
+                        "`helpPingAt` INTEGER NOT NULL",
+                        "`helpPingMessage` TEXT NOT NULL",
+                        "`helpPingError` TEXT NOT NULL",
+                        "`helpPingSeenAt` INTEGER NOT NULL",
+                    )
+                }
+                columns += defaults
                 copiedColumns += listOf(
                     "helpPingAt", "helpPingMessage", "helpPingError", "helpPingSeenAt",
                 )
