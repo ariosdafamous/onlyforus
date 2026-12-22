@@ -14,6 +14,7 @@ import com.example.data.local.ProcessedEventEntity
 import com.example.data.local.SpecialDateEntity
 import com.example.data.local.UserProfileEntity
 import com.example.data.local.WishlistItemEntity
+import com.example.data.yandex.CoupleSyncScheduler
 import com.example.data.yandex.YandexDiskClient
 import com.example.data.yandex.YandexDiskSyncEngine
 import com.example.data.yandex.YandexSessionStore
@@ -89,6 +90,10 @@ class CoupleRepository(
         dao.observePendingOpsCount(coupleId)
 
     // --- Sync ---
+
+    fun enqueueBackgroundSync(coupleId: String) {
+        CoupleSyncScheduler.enqueue(appContext, coupleId)
+    }
 
     suspend fun syncNow(coupleId: String): Result<Unit> {
         _syncStatus.update {
