@@ -164,6 +164,24 @@ class YandexDiskClientTest {
     }
 
     @Test
+    fun downloadFile_usesAndroidOsRenameForNewDestination() = runBlocking {
+        val fake = FakeHttpClient(
+            response(200, """{"href":"https://download.yandex.net/file"}"""),
+            response(200, "downloaded contents"),
+        )
+        val directory = Files.createTempDirectory("yandex-download-os-rename").toFile()
+        val destination = File(directory, "photo.jpg")
+
+        try {
+            assertTrue(client(fake).downloadFile("disk:/photo.jpg", destination))
+            assertEquals("downloaded contents", destination.readText())
+            assertEquals(0, temporaryFiles(directory).size)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun downloadFile_renameFailurePreservesExistingFileAndCleansTemporaryFile() = runBlocking {
         val fake = FakeHttpClient(
             response(200, """{"href":"https://download.yandex.net/file"}"""),
