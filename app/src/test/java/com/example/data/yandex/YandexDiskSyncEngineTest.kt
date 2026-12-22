@@ -347,6 +347,18 @@ class YandexDiskSyncEngineTest {
             ).copy(coupleId = foreignCoupleId, memberUidsCsv = "foreign-owner,foreign-partner")
             daoA.upsertWishlistItem(foreignItem)
 
+            assertTrue(
+                repositoryA.addWishlistItem(
+                    coupleId = foreignCoupleId,
+                    memberUids = listOf("foreign-owner", "foreign-partner"),
+                    owner = Partner.LYOVA,
+                    title = "Не должно добавиться",
+                    notes = "",
+                    link = "",
+                    priceHint = "",
+                    priority = WishlistPriority.NORMAL,
+                ).isFailure,
+            )
             assertTrue(repositoryA.updateWishlistItem(COUPLE_ID, foreignItem.toDoc()).isFailure)
             assertTrue(repositoryA.toggleWishlistPurchased(COUPLE_ID, foreignItem.toDoc()).isFailure)
             assertTrue(repositoryA.deleteWishlistItem(COUPLE_ID, foreignItem.id).isFailure)
