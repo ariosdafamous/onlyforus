@@ -384,6 +384,15 @@ class CoupleViewModel(
         }
     }
 
+    fun setPartnerAvatar(partner: Partner, avatarKey: String) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.setPartnerAvatar(ready.coupleId, partner, avatarKey)
+                .onSuccess { triggerBackgroundSync(ready.coupleId) }
+                .onFailure { _toastEvents.tryEmit("Не удалось сохранить аватар") }
+        }
+    }
+
     fun setStartDate(epochDay: Long) {
         val ready = currentReady ?: return
         viewModelScope.launch {
