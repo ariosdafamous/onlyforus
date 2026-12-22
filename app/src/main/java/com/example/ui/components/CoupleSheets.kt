@@ -92,6 +92,7 @@ import com.example.data.MoodType
 import com.example.data.NoteCategory
 import com.example.data.NotePaperTint
 import com.example.data.Partner
+import com.example.data.PartnerAvatars
 import com.example.data.SyncStatus
 import com.example.ui.AiTextUiState
 import com.example.ui.GigaChatConfigUiState
@@ -103,6 +104,8 @@ fun ProfileSwitcherSheet(
     coupleId: String,
     memberCount: Int,
     activePartner: Partner,
+    lyovaAvatarKey: String,
+    ulyashaAvatarKey: String,
     startDateEpochDay: Long?,
     syncStatus: SyncStatus,
     gigaChatConfigState: GigaChatConfigUiState,
@@ -113,6 +116,7 @@ fun ProfileSwitcherSheet(
     onSaveGigaChatKey: (String) -> Unit,
     onClearGigaChatKey: () -> Unit,
     onSelectPartner: (Partner) -> Unit,
+    onAvatarChange: (Partner, String) -> Unit,
     onPickStartDate: () -> Unit,
     onCodeCopied: () -> Unit,
     onSignOut: () -> Unit,
@@ -211,7 +215,46 @@ fun ProfileSwitcherSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(18.dp))
+            Text(
+                text = "Аватарки вашей пары",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Выберите отдельный образ для каждого профиля. Выбор появится и на втором телефоне после синхронизации.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Partner.entries.forEach { partner ->
+                val selectedKey = if (partner == Partner.LYOVA) lyovaAvatarKey else ulyashaAvatarKey
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PartnerAvatar(partner = partner, size = 42.dp, avatarKey = selectedKey)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = partner.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PartnerAvatars.options.forEach { option ->
+                        FilterChip(
+                            selected = selectedKey == option.key,
+                            onClick = { onAvatarChange(partner, option.key) },
+                            label = { Text("${option.emoji} ${option.label}") },
+                            modifier = Modifier.testTag("avatar_${partner.name.lowercase()}_${option.key}"),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
 
             // Yandex Disk Sync & Invite Code Card
             Surface(
