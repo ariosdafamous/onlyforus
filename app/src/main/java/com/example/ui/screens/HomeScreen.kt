@@ -413,49 +413,15 @@ fun HomeScreen(
                     ) {
                         val startDate = uiState.couple.startDateEpochDay
                         if (startDate != null) {
-                            val totalDays = DateUtils.daysTogether(startDate)
                             Text(
-                                text = stringResource(R.string.home_together_label),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = DateUtils.formatDaysCount(totalDays),
-                                style = MaterialTheme.typography.displayLarge,
+                                text = "Мы вместе уже с ${DateUtils.formatEpochDay(startDate)} года",
+                                style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.primary,
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "${DateUtils.formatTogetherDuration(startDate)} · с ${DateUtils.formatEpochDay(startDate)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(modifier = Modifier.height(14.dp))
-                            val daysToAnniv = DateUtils.daysUntilNextAnniversary(startDate)
-                            Surface(
-                                onClick = onPickStartDateClick,
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.primaryContainer,
                                 modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("hero_anniversary_chip"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CalendarMonth,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = if (daysToAnniv == 0L) {
-                                            "Сегодня ваша годовщина!"
-                                        } else {
+                                    .clickable(onClick = onPickStartDateClick)
+                                    .testTag("hero_anniversary_date"),
+                            )
+                        } else {
                                             "До годовщины: ${DateUtils.formatDaysCount(daysToAnniv)}"
                                         },
                                         style = MaterialTheme.typography.labelMedium,
