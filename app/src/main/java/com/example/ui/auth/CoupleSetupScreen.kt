@@ -83,7 +83,7 @@ fun CoupleSetupScreen(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Создайте пространство на своём Яндекс Диске. Затем владелец должен открыть доступ к этой папке партнёру с правом редактирования. Партнёр принимает приглашение и подключается к той же общей папке по коду.",
+                text = "Создайте пространство на своём Яндекс Диске и откройте партнёру доступ с правом редактирования. После принятия приглашения партнёр сможет подключиться по коду пары. Приложение само попробует найти общую папку, даже если на двух аккаунтах пути отличаются.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -141,7 +141,7 @@ fun CoupleSetupScreen(
                 value = folderPath,
                 onValueChange = { folderPath = it.take(120) },
                 label = { Text("Общая папка на Яндекс Диске") },
-                placeholder = { Text("disk:/OnlyForUs") },
+                placeholder = { Text("disk:/onlyforus/onlyforuscloud") },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
