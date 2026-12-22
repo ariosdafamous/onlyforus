@@ -2,6 +2,7 @@ package com.example.data.yandex
 
 import android.content.Context
 import com.example.data.OperationType
+import com.example.data.PartnerAvatars
 import com.example.data.friendlyNetworkError
 import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.DateIdeaEntity
@@ -190,6 +191,11 @@ class YandexDiskSyncEngine(
         val remoteHelpPingAt = json.optLong("helpPingAt", 0L)
         val useRemoteHelpPing = local == null || remoteHelpPingAt > local.helpPingAt
 
+        val remoteLyovaAvatarUpdatedAt = json.optLong("lyovaAvatarUpdatedAt", 0L)
+        val useRemoteLyovaAvatar = local == null || remoteLyovaAvatarUpdatedAt > local.lyovaAvatarUpdatedAt
+        val remoteUlyashaAvatarUpdatedAt = json.optLong("ulyashaAvatarUpdatedAt", 0L)
+        val useRemoteUlyashaAvatar = local == null || remoteUlyashaAvatarUpdatedAt > local.ulyashaAvatarUpdatedAt
+
         val merged = CoupleSpaceEntity(
             id = coupleId,
             ownerUid = local?.ownerUid?.ifBlank { json.optString("ownerUid") }
@@ -218,6 +224,10 @@ class YandexDiskSyncEngine(
             helpPingMessage = if (useRemoteHelpPing) json.optString("helpPingMessage") else local.helpPingMessage,
             helpPingError = if (useRemoteHelpPing) json.optString("helpPingError") else local.helpPingError,
             helpPingSeenAt = maxOf(local?.helpPingSeenAt ?: 0L, json.optLong("helpPingSeenAt", 0L)),
+            lyovaAvatarKey = if (useRemoteLyovaAvatar) PartnerAvatars.sanitizeKey(json.optString("lyovaAvatarKey")) else local.lyovaAvatarKey,
+            lyovaAvatarUpdatedAt = if (useRemoteLyovaAvatar) remoteLyovaAvatarUpdatedAt else local.lyovaAvatarUpdatedAt,
+            ulyashaAvatarKey = if (useRemoteUlyashaAvatar) PartnerAvatars.sanitizeKey(json.optString("ulyashaAvatarKey")) else local.ulyashaAvatarKey,
+            ulyashaAvatarUpdatedAt = if (useRemoteUlyashaAvatar) remoteUlyashaAvatarUpdatedAt else local.ulyashaAvatarUpdatedAt,
             revision = maxOf(local?.revision ?: 0L, json.optLong("revision", 0L)),
             createdAt = minPositive(local?.createdAt ?: 0L, json.optLong("createdAt", 0L)),
             updatedAt = maxOf(local?.updatedAt ?: 0L, json.optLong("updatedAt", 0L)),
@@ -517,6 +527,10 @@ class YandexDiskSyncEngine(
             put("helpPingMessage", entity.helpPingMessage)
             put("helpPingError", entity.helpPingError)
             put("helpPingSeenAt", entity.helpPingSeenAt)
+            put("lyovaAvatarKey", PartnerAvatars.sanitizeKey(entity.lyovaAvatarKey))
+            put("lyovaAvatarUpdatedAt", entity.lyovaAvatarUpdatedAt)
+            put("ulyashaAvatarKey", PartnerAvatars.sanitizeKey(entity.ulyashaAvatarKey))
+            put("ulyashaAvatarUpdatedAt", entity.ulyashaAvatarUpdatedAt)
             put("revision", entity.revision)
             put("createdAt", entity.createdAt)
             put("updatedAt", entity.updatedAt)
