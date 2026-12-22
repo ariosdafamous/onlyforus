@@ -78,7 +78,7 @@ class YandexDiskClientTest {
         val files = client(fake).listFiles("disk:/changes")
 
         assertEquals(listOf("a.json", "b.json", "c.json"), files.map { it.name })
-        assertEquals(listOf("0", "200"), fake.requests.map { it.url.queryParameter("offset") })
+        assertEquals(listOf("0", "1"), fake.requests.map { it.url.queryParameter("offset") })
         assertTrue(fake.requests.all { it.url.queryParameter("path") == "disk:/changes" })
     }
 
