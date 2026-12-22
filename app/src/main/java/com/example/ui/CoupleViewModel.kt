@@ -376,7 +376,8 @@ class CoupleViewModel(
     }
 
     fun cancelBackgroundSync() {
-        currentReady?.coupleId?.let(repository::cancelBackgroundSync)
+        (currentReady?.coupleId ?: initialSyncStartedForCoupleId)
+            ?.let(repository::cancelBackgroundSync)
     }
 
     fun syncNow() {
