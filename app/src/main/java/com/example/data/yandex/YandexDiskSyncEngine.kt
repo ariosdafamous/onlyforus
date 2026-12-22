@@ -85,6 +85,10 @@ class YandexDiskSyncEngine(
                         diskClient.uploadText("$changesDir/$fileName", op.payloadJson)
                         dao.markEventProcessed(ProcessedEventEntity(op.opId, System.currentTimeMillis()))
                         dao.deletePendingOp(op.opId)
+                        if (op.entityType == ENTITY_COUPLE && !op.photoLocalPath.isNullOrBlank()) {
+                            val currentPhotoPath = dao.getCoupleSpace(coupleId)?.homePhotoLocalPath
+                            if (currentPhotoPath != op.photoLocalPath) runCatching { File(op.photoLocalPath).delete() }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -134,6 +138,19 @@ class YandexDiskSyncEngine(
                     val dest = File(memoriesDir, remoteName)
                     if (dest.exists() || diskClient.downloadFile("$mediaDir/$remoteName", dest)) {
                         dao.updateMemoryLocalPhoto(memory.id, dest.absolutePath)
+                    }
+                }
+
+                val couplePhoto = dao.getCoupleSpace(coupleId)
+                val homePhotoName = sanitizeMediaName(couplePhoto?.homePhotoRemoteName)
+                if (homePhotoName != null) {
+                    val existing = couplePhoto?.homePhotoLocalPath?.let(::File)
+                    if (existing == null || !existing.isFile) {
+                        val photoDir = File(appContext.filesDir, "home_photo").apply { mkdirs() }
+                        val destination = File(photoDir, homePhotoName)
+                        if (destination.isFile || diskClient.downloadFile("$mediaDir/$homePhotoName", destination)) {
+                            dao.updateHomePhotoLocalPath(coupleId, destination.absolutePath)
+                        }
                     }
                 }
 
@@ -226,6 +243,15 @@ class YandexDiskSyncEngine(
             lyovaAvatarUpdatedAt = if (useRemoteLyovaAvatar) remoteLyovaAvatarUpdatedAt else local.lyovaAvatarUpdatedAt,
             ulyashaAvatarKey = if (useRemoteUlyashaAvatar) PartnerAvatars.sanitizeKey(json.optString("ulyashaAvatarKey")) else local.ulyashaAvatarKey,
             ulyashaAvatarUpdatedAt = if (useRemoteUlyashaAvatar) remoteUlyashaAvatarUpdatedAt else local.ulyashaAvatarUpdatedAt,
+            homePhotoRemoteName = if (local == null || json.optLong("homePhotoUpdatedAt", 0L) > local.homePhotoUpdatedAt) sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null }) else local.homePhotoRemoteName,
+            homePhotoLocalPath = if (local == null || json.optLong("homePhotoUpdatedAt", 0L) > local.homePhotoUpdatedAt) {
+                val remoteName = sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null })
+                if (remoteName != null && remoteName == local?.homePhotoRemoteName) local.homePhotoLocalPath else null
+            } else local.homePhotoLocalPath,
+            homePhotoUpdatedAt = maxOf(local?.homePhotoUpdatedAt ?: 0L, json.optLong("homePhotoUpdatedAt", 0L)),
+            homePhotoDeletedAt = if (local == null || json.optLong("homePhotoUpdatedAt", 0L) > local.homePhotoUpdatedAt) {
+                if (json.isNull("homePhotoDeletedAt")) null else json.optLong("homePhotoDeletedAt")
+            } else local.homePhotoDeletedAt,
             revision = maxOf(local?.revision ?: 0L, json.optLong("revision", 0L)),
             createdAt = minPositive(local?.createdAt ?: 0L, json.optLong("createdAt", 0L)),
             updatedAt = maxOf(local?.updatedAt ?: 0L, json.optLong("updatedAt", 0L)),
@@ -530,6 +556,11 @@ class YandexDiskSyncEngine(
             put("lyovaAvatarUpdatedAt", entity.lyovaAvatarUpdatedAt)
             put("ulyashaAvatarKey", PartnerAvatars.sanitizeKey(entity.ulyashaAvatarKey))
             put("ulyashaAvatarUpdatedAt", entity.ulyashaAvatarUpdatedAt)
+            if (entity.homePhotoRemoteName == null) put("homePhotoRemoteName", JSONObject.NULL)
+            else put("homePhotoRemoteName", entity.homePhotoRemoteName)
+            put("homePhotoUpdatedAt", entity.homePhotoUpdatedAt)
+            if (entity.homePhotoDeletedAt == null) put("homePhotoDeletedAt", JSONObject.NULL)
+            else put("homePhotoDeletedAt", entity.homePhotoDeletedAt)
             put("revision", entity.revision)
             put("createdAt", entity.createdAt)
             put("updatedAt", entity.updatedAt)
