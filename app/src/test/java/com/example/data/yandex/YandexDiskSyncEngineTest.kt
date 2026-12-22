@@ -265,6 +265,102 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun coupleRepositories_remoteWishlistDeletionWinsOverRepeatedOfflineEdits() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
+            assertTrue(
+                repositoryA.addWishlistItem(
+                    coupleId = COUPLE_ID,
+                    memberUids = listOf(OWNER_A, OWNER_B),
+                    owner = Partner.LYOVA,
+                    title = "Удаляемое желание",
+                    notes = "Старая версия",
+                    link = "",
+                    priceHint = "",
+                    priority = WishlistPriority.NORMAL,
+                ).isSuccess,
+            )
+            assertSyncSuccess("A publishes wishlist item", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives wishlist item", repositoryB.syncNow(COUPLE_ID))
+            val initialOnA = repositoryA.observeWishlistItems(COUPLE_ID).first().single()
+            val initialOnB = repositoryB.observeWishlistItems(COUPLE_ID).first().single()
+
+            assertTrue(repositoryA.deleteWishlistItem(COUPLE_ID, initialOnA.id).isSuccess)
+            assertSyncSuccess("A publishes wishlist deletion", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(2L, daoA.getWishlistItemById(initialOnA.id)?.revision)
+            assertFalse(repositoryA.observeWishlistItems(COUPLE_ID).first().any { it.id == initialOnA.id })
+
+            assertTrue(
+                repositoryB.updateWishlistItem(
+                    COUPLE_ID,
+                    initialOnB.copy(title = "Офлайн-правка 1", revision = 50L),
+                ).isSuccess,
+            )
+            val firstOfflineEdit = repositoryB.observeWishlistItems(COUPLE_ID).first().single()
+            assertTrue(
+                repositoryB.updateWishlistItem(
+                    COUPLE_ID,
+                    firstOfflineEdit.copy(title = "Офлайн-правка 2", revision = 100L),
+                ).isSuccess,
+            )
+            val latestOfflineEdit = repositoryB.observeWishlistItems(COUPLE_ID).first().single()
+            assertEquals(3L, latestOfflineEdit.revision)
+            assertEquals(2, daoB.getPendingOps(COUPLE_ID).size)
+
+            remote.failApiRequests = true
+            assertTrue(repositoryB.syncNow(COUPLE_ID).isFailure)
+            assertTrue(repositoryB.syncNow(COUPLE_ID).isFailure)
+            assertEquals(2, daoB.getPendingOps(COUPLE_ID).size)
+            assertEquals("Офлайн-правка 2", repositoryB.observeWishlistItems(COUPLE_ID).first().single().title)
+
+            remote.failApiRequests = false
+            assertSyncSuccess("B reconnects with stale offline edits", repositoryB.syncNow(COUPLE_ID))
+            assertTrue(daoB.getPendingOps(COUPLE_ID).isEmpty())
+            assertTrue(daoB.getWishlistItemById(initialOnB.id)?.deletedAt != null)
+            assertFalse(repositoryB.observeWishlistItems(COUPLE_ID).first().any { it.id == initialOnB.id })
+
+            assertSyncSuccess("A reconciles offline edit events", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B repeats sync after deletion", repositoryB.syncNow(COUPLE_ID))
+            assertTrue(daoA.getWishlistItemById(initialOnA.id)?.deletedAt != null)
+            assertTrue(daoB.getWishlistItemById(initialOnB.id)?.deletedAt != null)
+            assertFalse(repositoryA.observeWishlistItems(COUPLE_ID).first().any { it.id == initialOnA.id })
+            assertFalse(repositoryB.observeWishlistItems(COUPLE_ID).first().any { it.id == initialOnB.id })
+        }
+    }
+
+    @Test
+    fun coupleRepository_rejectsWishlistChangesForAnotherCouple() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, _ ->
+            val foreignCoupleId = "foreign-couple"
+            daoA.upsertCoupleSpace(
+                couple().copy(
+                    id = foreignCoupleId,
+                    ownerUid = "foreign-owner",
+                    memberUidsCsv = "foreign-owner,foreign-partner",
+                ),
+            )
+            val foreignItem = wishlistItem(
+                id = "foreign-wishlist",
+                authorUid = "foreign-owner",
+                title = "Чужая запись",
+                revision = 1L,
+                updatedAt = 100L,
+            ).copy(coupleId = foreignCoupleId, memberUidsCsv = "foreign-owner,foreign-partner")
+            daoA.upsertWishlistItem(foreignItem)
+
+            assertTrue(repositoryA.updateWishlistItem(COUPLE_ID, foreignItem.toDoc()).isFailure)
+            assertTrue(repositoryA.toggleWishlistPurchased(COUPLE_ID, foreignItem.toDoc()).isFailure)
+            assertTrue(repositoryA.deleteWishlistItem(COUPLE_ID, foreignItem.id).isFailure)
+            assertTrue(repositoryA.updateWishlistItem(foreignCoupleId, foreignItem.toDoc()).isFailure)
+            assertTrue(repositoryA.toggleWishlistPurchased(foreignCoupleId, foreignItem.toDoc()).isFailure)
+            assertTrue(repositoryA.deleteWishlistItem(foreignCoupleId, foreignItem.id).isFailure)
+
+            assertEquals(foreignItem, daoA.getWishlistItemById(foreignItem.id))
+            assertTrue(daoA.getPendingOps(foreignCoupleId).isEmpty())
+            assertTrue(daoA.getPendingOps(COUPLE_ID).isEmpty())
+        }
+    }
+
+    @Test
     fun coupleRepository_keepsWishlistOutboxAcrossUploadFailureAndRetriesAfterRecovery() = runBlocking {
         withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, _, remote ->
             assertTrue(

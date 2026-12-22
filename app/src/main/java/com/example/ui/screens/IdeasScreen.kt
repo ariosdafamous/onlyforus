@@ -74,6 +74,7 @@ fun IdeasScreen(
     onSelectSubTab: (IdeasSubTab) -> Unit,
     onSelectWishlistOwner: (Partner) -> Unit,
     onAddWishlistClick: () -> Unit,
+    onEditWishlistItem: (WishlistItemDoc) -> Unit,
     onToggleWishlistPurchased: (WishlistItemDoc) -> Unit,
     onDeleteWishlistItem: (String) -> Unit,
     onSelectCategory: (IdeaCategory?) -> Unit,
@@ -173,6 +174,7 @@ fun IdeasScreen(
                 items(items = filteredWishlist, key = { it.id }) { item ->
                     WishlistItemCard(
                         item = item,
+                        onEdit = { onEditWishlistItem(item) },
                         onTogglePurchased = { onToggleWishlistPurchased(item) },
                         onDeleteConfirmed = { onDeleteWishlistItem(item.id) },
                     )
