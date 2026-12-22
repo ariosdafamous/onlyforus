@@ -24,6 +24,18 @@ class InputNormalizationTest {
     }
 
     @Test
+    fun partnerAvatar_acceptsKnownOptions() {
+        assertEquals("cat", PartnerAvatars.sanitizeKey("cat"))
+        assertEquals("🐱", PartnerAvatars.emojiFor("cat"))
+    }
+
+    @Test
+    fun partnerAvatar_unknownValueFallsBackToDefault() {
+        assertEquals("default", PartnerAvatars.sanitizeKey("not-an-avatar"))
+        assertEquals("default", PartnerAvatars.sanitizeKey(null))
+    }
+
+    @Test
     fun gigaChatAuthorizationKey_removesPrefixAndWhitespace() {
         assertEquals(
             "Abc123",

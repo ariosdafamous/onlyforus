@@ -1,38 +1,71 @@
-# OnlyForUs: Firebase → Яндекс + GigaChat (паспорт миграции)
+# OnlyForUs: архитектура и миграция
 
-> Статус: миграция кода завершена, Firebase и Google-сервисы полностью удалены.  
-> Application ID: `com.aistudio.lyovaulyasha.qmrtxk`  
-> Namespace: `com.example`
+> Актуальный статус на ветке `feature/avatar-picker`: приложение работает на Яндекс ID, Room, Яндекс Диске и GigaChat. Старые Firebase-файлы ещё физически присутствуют в Git, но не используются активной сборкой и удаляются из CI workspace перед Gradle build. Это не то же самое, что удалить их из репозитория.
 
-## 1. Итоговая архитектура
+- Application ID: `com.aistudio.lyovaulyasha.qmrtxk`
+- Namespace: `com.example`
+- Версия релиза: `1.0.1` (versionCode 2)
+- Room schema: `3` в ветке avatar picker; версия 2 в main до слияния этой ветки.
 
-- **Авторизация:** Яндекс ID (`com.yandex.android:authsdk:3.3.0`), OAuth Client ID `5ffe3e5993de47979fcabc3c59165e39`. Токен шифруется в **Android Keystore (AES-256-GCM)**.
-- **Локальная база (offline-first):** Room (`onlyforus.db`), UUID, `revision`, `updatedAt`/`createdAt`, tombstones `deletedAt`, очередь `pending_sync_ops` и дедупликация `processed_events`.
-- **Общие данные пары:** Яндекс Диск REST API (`https://cloud-api.yandex.net/v1/disk/`), общая папка (по умолчанию `disk:/OnlyForUs`, редактируется на каждом телефоне): `couple.json`, журнал изменений `changes/*.json` и фото воспоминаний `media/*.jpg`.
-- **ИИ:** бесплатный **GigaChat API** (`GIGACHAT_API_PERS`) без банковской карты. Ключ авторизации (Base64) вводится пользователем внутри приложения (**Профиль → Помощник ИИ · GigaChat**) и хранится зашифрованным в **Android Keystore**. В APK и GitHub ключей нет.
-- **Сертификаты TLS:** официальные корневой и промежуточный сертификаты Минцифры (`res/raw/russian_trusted_*.pem`), подключены через `res/xml/network_security_config.xml` **строго** для `sberbank.ru` и `giga.chat` (проверка SSL везде включена).
+## 1. Активная архитектура
 
-## 2. Что удалено
+- **Авторизация:** Яндекс ID (`com.yandex.android:authsdk:3.3.0`). Токен хранится в Android Keystore.
+- **Локальные данные:** Room, offline-first, очередь `pending_sync_ops`, дедупликация `processed_events`, версии записей и tombstones.
+- **Синхронизация пары:** REST API Яндекс Диска. События записываются отдельными файлами в `changes/`, снимок пространства — в `couple.json`, фото воспоминаний — в `media/`.
+- **ИИ:** GigaChat API. Пользователь вводит собственный ключ в приложении; ключ хранится в Android Keystore и не должен попадать в APK, репозиторий или логи.
+- **Аватары:** отдельные ключи Лёвы и Ульяши хранятся в Room и передаются через снимок пространства/события Яндекс Диска. Старые записи без этих полей используют исходные изображения.
 
-- `google-services` plugin, Firebase BOM/Firestore/Auth/AI/App Check, Credential Manager, Google ID.
-- `app/google-services.json`, `app/ai_studio_code.json`, `app/src/main/res/values/firebase_applet_config.xml`.
-- `AppCheckInit.kt`, `CoupleFirestoreRepository.kt`, `FirestoreModels.kt`, `FirestoreErrorHandler.kt`.
-- `firebase.json`, `firebase-blueprint.json`, `firestore.rules`, `firestore.test.js`.
-- `cloud-function/` и переменная `YANDEX_GPT_PROXY_URL` (заменены на бесплатный GigaChat без карты).
+## 2. Legacy Firebase-остатки
 
-## 3. Сборка релизного APK (GitHub Actions)
+В Git ещё могут встречаться старые файлы:
+- `AppCheckInit.kt`
+- `CoupleFirestoreRepository.kt`
+- `FirestoreModels.kt`
+- `FirestoreErrorHandler.kt`
+- `app/src/main/res/values/firebase_applet_config.xml`
 
-Workflow `.github/workflows/main.yml` собирает подписанный `app-release.apk` при push в `main` или `yandex-migration` (а также вручную через `workflow_dispatch`) и проверяет SHA-256 сертификата (`1926B993B624E6C8544D08DB13CF2EE201256D0A717756204C2D3931EA1F0187`).
+В активном `app/build.gradle.kts` Firebase SDK и Google Sign-In зависимости отсутствуют, а активный `MainActivity` не инициализирует Firebase. Workflow удаляет legacy-файлы из временного checkout перед сборкой. Не считать этот список уже удалённым из истории Git. Удалять остатки из репозитория следует отдельным изменением после проверки всех ссылок и сборки.
 
-Используются только 4 секрета репозитория:
+## 3. Синхронизация и совместимость
+
+- События синхронизации append-only, поэтому повторная доставка должна оставаться идемпотентной.
+- Новые общие поля должны иметь собственную временную метку обновления, чтобы изменения двух устройств не затирали друг друга.
+- Любое изменение Room schema требует явной миграции. Destructive migration запрещена.
+- Старые снимки Яндекс Диска могут не содержать новые поля. При чтении таких снимков приложение обязано использовать безопасные значения по умолчанию.
+- Фото воспоминаний и аватары — разные механизмы: аватары являются небольшими встроенными вариантами, фото воспоминаний синхронизируются как медиафайлы.
+
+## 4. Сборка и подпись
+
+Workflow `.github/workflows/main.yml`:
+- запускается вручную, при push в `main`/релизные ветки и на pull request в `main`;
+- запускает unit tests и Android Lint до релизной сборки;
+- подписывает APK ключом владельца репозитория;
+- проверяет SHA-256 сертификата перед публикацией artifact.
+
+Ожидаемый SHA-256 сертификата:
+`1926B993B624E6C8544D08DB13CF2EE201256D0A717756204C2D3931EA1F0187`
+
+Секреты GitHub Actions:
 - `ANDROID_KEYSTORE_BASE64`
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_PASSWORD`
 - `ANDROID_KEY_ALIAS`
 
-## 4. Чеклист после установки на оба телефона
+Значения секретов не хранить в этом документе.
 
-1. В `oauth.yandex.ru` для `OnlyForUs` включить права `cloud_api:disk.read`, `cloud_api:disk.write`, `cloud_api:disk.info` (не `app_folder`).
-2. Войти каждому пользователю через свой Яндекс ID.
-3. Лёва создаёт общую папку `OnlyForUs` на Яндекс Диске и приглашает Ульяшу с правом редактирования; Ульяша принимает приглашение и при подключении указывает фактическое имя папки на своём Диске.
-4. Перевыпустить ключ GigaChat в `developers.sber.ru/studio` (если старый был раскрыт) и ввести его на каждом телефоне в **Профиль → Помощник ИИ · GigaChat → Настроить → Проверить**.
+## 5. Первичная настройка на двух устройствах
+
+1. В настройках OAuth-приложения Яндекс включить необходимые права чтения/записи Яндекс Диска.
+2. Войти на каждом телефоне под своим Яндекс ID.
+3. Создать общую папку на Яндекс Диске и предоставить второму участнику доступ на редактирование.
+4. На обоих телефонах указать одну и ту же общую папку.
+5. Ввести личный ключ GigaChat в настройках ИИ на каждом устройстве.
+6. Выполнить синхронизацию и проверить создание/изменение записи с обоих устройств.
+
+## 6. Следующие проверки
+
+- Тесты повторной доставки событий и конфликтов двух устройств.
+- Тесты миграций Room со всех поддерживаемых версий.
+- Проверка восстановления очереди после отключения сети.
+- Проверка загрузки и скачивания фото воспоминаний.
+- Проверка синхронизации новых настроек профилей, включая аватары.

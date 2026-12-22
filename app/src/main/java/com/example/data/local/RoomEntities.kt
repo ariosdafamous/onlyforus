@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.example.data.CoupleSpaceDoc
@@ -57,6 +58,10 @@ data class CoupleSpaceEntity(
     val helpPingMessage: String = "",
     val helpPingError: String = "",
     val helpPingSeenAt: Long = 0L,
+    @ColumnInfo(defaultValue = "'default'") val lyovaAvatarKey: String = "default",
+    @ColumnInfo(defaultValue = "0") val lyovaAvatarUpdatedAt: Long = 0L,
+    @ColumnInfo(defaultValue = "'default'") val ulyashaAvatarKey: String = "default",
+    @ColumnInfo(defaultValue = "0") val ulyashaAvatarUpdatedAt: Long = 0L,
     val revision: Long,
     val createdAt: Long,
     val updatedAt: Long,
@@ -80,6 +85,10 @@ data class CoupleSpaceEntity(
         helpPingMessage = helpPingMessage,
         helpPingError = helpPingError,
         helpPingSeenAt = helpPingSeenAt,
+        lyovaAvatarKey = lyovaAvatarKey,
+        lyovaAvatarUpdatedAt = lyovaAvatarUpdatedAt,
+        ulyashaAvatarKey = ulyashaAvatarKey,
+        ulyashaAvatarUpdatedAt = ulyashaAvatarUpdatedAt,
         revision = revision,
         createdAt = createdAt,
         updatedAt = updatedAt,
@@ -105,6 +114,10 @@ data class CoupleSpaceEntity(
             helpPingMessage = doc.helpPingMessage,
             helpPingError = doc.helpPingError,
             helpPingSeenAt = doc.helpPingSeenAt,
+            lyovaAvatarKey = doc.lyovaAvatarKey,
+            lyovaAvatarUpdatedAt = doc.lyovaAvatarUpdatedAt,
+            ulyashaAvatarKey = doc.ulyashaAvatarKey,
+            ulyashaAvatarUpdatedAt = doc.ulyashaAvatarUpdatedAt,
             revision = doc.revision,
             createdAt = doc.createdAt,
             updatedAt = doc.updatedAt,

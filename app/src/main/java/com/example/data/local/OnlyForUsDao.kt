@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -28,6 +29,12 @@ interface OnlyForUsDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCoupleSpace(entity: CoupleSpaceEntity)
+
+    @Transaction
+    suspend fun applyRemoteHug(entity: CoupleSpaceEntity, event: ProcessedEventEntity) {
+        upsertCoupleSpace(entity)
+        markEventProcessed(event)
+    }
 
     // --- Notes ---
     @Query("SELECT * FROM love_notes WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY createdAt DESC")
@@ -102,6 +109,9 @@ interface OnlyForUsDao {
     @Query("SELECT COUNT(*) FROM pending_sync_ops WHERE coupleId = :coupleId")
     fun observePendingOpsCount(coupleId: String): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM pending_sync_ops WHERE coupleId = :coupleId")
+    suspend fun getPendingOpsCount(coupleId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueueOp(op: PendingSyncOpEntity)
 
@@ -118,6 +128,4 @@ interface OnlyForUsDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun markEventProcessed(event: ProcessedEventEntity)
 
-    @Query("SELECT COUNT(*) FROM processed_events WHERE eventId LIKE 'hug_%'")
-    suspend fun countProcessedHugs(): Long
 }

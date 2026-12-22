@@ -1,18 +1,23 @@
 package com.example.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import android.net.Uri
+import com.example.data.PartnerAvatars
+import com.example.data.backup.CoupleBackupManager
 import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.DateIdeaEntity
 import com.example.data.local.GameEntity
 import com.example.data.local.LoveNoteEntity
 import com.example.data.local.MemoryEntity
 import com.example.data.local.OnlyForUsDao
+import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
 import com.example.data.local.ProcessedEventEntity
 import com.example.data.local.SpecialDateEntity
 import com.example.data.local.UserProfileEntity
 import com.example.data.local.WishlistItemEntity
+import com.example.data.yandex.CoupleSyncScheduler
 import com.example.data.yandex.YandexDiskClient
 import com.example.data.yandex.YandexDiskSyncEngine
 import com.example.data.yandex.YandexSessionStore
@@ -38,8 +43,10 @@ class CoupleRepository(
     val sessionStore: YandexSessionStore,
     private val currentUserId: String,
 ) {
+    private val database = OnlyForUsDatabase.getInstance(appContext)
     private val diskClient = YandexDiskClient(tokenProvider = { sessionStore.getAccessToken() })
     private val syncEngine = YandexDiskSyncEngine(appContext, dao, diskClient, sessionStore)
+    private val backupManager = CoupleBackupManager(appContext, database)
     private val secureRandom = SecureRandom()
     private val codeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -89,6 +96,26 @@ class CoupleRepository(
 
     // --- Sync ---
 
+    fun enqueueBackgroundSync(coupleId: String) {
+        CoupleSyncScheduler.enqueue(appContext, coupleId)
+    }
+
+    fun cancelBackgroundSync(coupleId: String) {
+        CoupleSyncScheduler.cancel(appContext, coupleId)
+    }
+
+    suspend fun exportBackup(uri: Uri): Result<Unit> = backupManager.exportTo(uri)
+
+    suspend fun restoreBackup(uri: Uri): Result<Unit> {
+        val result = backupManager.restoreFrom(uri)
+        if (result.isSuccess) {
+            dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }?.let {
+                enqueueBackgroundSync(it)
+            }
+        }
+        return result
+    }
+
     suspend fun syncNow(coupleId: String): Result<Unit> {
         _syncStatus.update {
             it.copy(
@@ -97,7 +124,12 @@ class CoupleRepository(
                 sharedFolderPath = sessionStore.getSharedFolderPath(),
             )
         }
-        val result = syncEngine.syncCoupleSpace(coupleId)
+        val result = try {
+            syncEngine.syncCoupleSpace(coupleId)
+        } catch (error: CancellationException) {
+            _syncStatus.update { it.copy(isSyncing = false) }
+            throw error
+        }
         _syncStatus.update {
             it.copy(
                 isSyncing = false,
@@ -117,6 +149,7 @@ class CoupleRepository(
             return Result.failure(check.exceptionOrNull() ?: Exception("Не удалось открыть папку на Яндекс Диске"))
         }
         _syncStatus.update { it.copy(sharedFolderPath = normalized, isFolderConnected = true) }
+        enqueueBackgroundSync(coupleId)
         return syncNow(coupleId)
     }
 
@@ -148,8 +181,9 @@ class CoupleRepository(
                 createdAt = now,
                 updatedAt = now,
             )
-            dao.upsertCoupleSpace(coupleEntity)
-            dao.upsertUserProfile(
+            database.withTransaction {
+                dao.upsertCoupleSpace(coupleEntity)
+                dao.upsertUserProfile(
                 UserProfileEntity(
                     userId = currentUserId,
                     role = role.name,
@@ -157,9 +191,11 @@ class CoupleRepository(
                     displayName = role.displayName,
                     createdAt = now,
                     updatedAt = now,
-                ),
-            )
-            enqueueCoupleEvent(code, coupleEntity)
+                    ),
+                )
+                enqueueCoupleEvent(code, coupleEntity)
+            }
+            enqueueBackgroundSync(code)
             syncNow(code)
             Result.success(code)
         } catch (e: CancellationException) {
@@ -227,8 +263,9 @@ class CoupleRepository(
                 revision = (existingLocal?.revision ?: remoteJson?.optLong("revision", 0L) ?: 0L) + 1L,
             )
 
-            dao.upsertCoupleSpace(coupleEntity)
-            dao.upsertUserProfile(
+            database.withTransaction {
+                dao.upsertCoupleSpace(coupleEntity)
+                dao.upsertUserProfile(
                 UserProfileEntity(
                     userId = currentUserId,
                     role = role.name,
@@ -236,9 +273,11 @@ class CoupleRepository(
                     displayName = role.displayName,
                     createdAt = now,
                     updatedAt = now,
-                ),
-            )
-            enqueueCoupleEvent(resolvedCoupleId, coupleEntity)
+                    ),
+                )
+                enqueueCoupleEvent(resolvedCoupleId, coupleEntity)
+            }
+            enqueueBackgroundSync(resolvedCoupleId)
             syncNow(resolvedCoupleId)
             Result.success(resolvedCoupleId)
         } catch (e: CancellationException) {
@@ -282,8 +321,40 @@ class CoupleRepository(
             revision = current.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertCoupleSpace(updated)
-        enqueueCoupleEvent(coupleId, updated)
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated)
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun setPartnerAvatar(coupleId: String, partner: Partner, avatarKey: String): Result<Unit> = try {
+        val safeKey = PartnerAvatars.sanitizeKey(avatarKey)
+        val now = System.currentTimeMillis()
+        val current = dao.getCoupleSpace(coupleId)
+            ?: return Result.failure(IllegalStateException("Пара не найдена"))
+        val updated = when (partner) {
+            Partner.LYOVA -> current.copy(
+                lyovaAvatarKey = safeKey,
+                lyovaAvatarUpdatedAt = now,
+                revision = current.revision + 1L,
+                updatedAt = now,
+            )
+            Partner.ULYASHA -> current.copy(
+                ulyashaAvatarKey = safeKey,
+                ulyashaAvatarUpdatedAt = now,
+                revision = current.revision + 1L,
+                updatedAt = now,
+            )
+        }
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -311,8 +382,10 @@ class CoupleRepository(
                 updatedAt = now,
             )
         }
-        dao.upsertCoupleSpace(updated)
-        enqueueCoupleEvent(coupleId, updated)
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -331,8 +404,6 @@ class CoupleRepository(
             revision = current.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertCoupleSpace(updated)
-        dao.markEventProcessed(ProcessedEventEntity(opId, now))
         val payload = JSONObject().apply {
             put("opId", opId)
             put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
@@ -341,17 +412,21 @@ class CoupleRepository(
                 put("lastHugAt", now)
             })
         }.toString()
-        dao.enqueueOp(
-            PendingSyncOpEntity(
-                opId = opId,
-                coupleId = coupleId,
-                entityType = YandexDiskSyncEngine.ENTITY_HUG,
-                entityId = coupleId,
-                opType = "CREATE",
-                payloadJson = payload,
-                createdAt = now,
-            ),
-        )
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            dao.markEventProcessed(ProcessedEventEntity(opId, now))
+            dao.enqueueOp(
+                PendingSyncOpEntity(
+                    opId = opId,
+                    coupleId = coupleId,
+                    entityType = YandexDiskSyncEngine.ENTITY_HUG,
+                    entityId = coupleId,
+                    opType = "CREATE",
+                    payloadJson = payload,
+                    createdAt = now,
+                ),
+            )
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -373,8 +448,10 @@ class CoupleRepository(
             revision = current.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertCoupleSpace(updated)
-        enqueueCoupleEvent(coupleId, updated)
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -390,8 +467,10 @@ class CoupleRepository(
             revision = current.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertCoupleSpace(updated)
-        enqueueCoupleEvent(coupleId, updated)
+        database.withTransaction {
+            dao.upsertCoupleSpace(updated)
+            enqueueCoupleEvent(coupleId, updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -431,8 +510,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertNote(entity)
-        enqueueNoteEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertNote(entity)
+            enqueueNoteEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -448,8 +529,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertNote(updated)
-        enqueueNoteEvent(coupleId, "UPDATE", updated)
+        database.withTransaction {
+            dao.upsertNote(updated)
+            enqueueNoteEvent(coupleId, "UPDATE", updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -465,8 +548,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertNote(tombstone)
-        enqueueNoteEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertNote(tombstone)
+            enqueueNoteEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -505,8 +590,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertIdea(entity)
-        enqueueIdeaEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertIdea(entity)
+            enqueueIdeaEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -547,8 +634,10 @@ class CoupleRepository(
                 updatedAt = ts,
                 deletedAt = null,
             )
-            dao.upsertIdea(entity)
-            enqueueIdeaEvent(coupleId, "CREATE", entity)
+            database.withTransaction {
+                dao.upsertIdea(entity)
+                enqueueIdeaEvent(coupleId, "CREATE", entity)
+            }
         }
         Result.success(Unit)
     } catch (e: CancellationException) {
@@ -592,8 +681,10 @@ class CoupleRepository(
                 updatedAt = ts,
                 deletedAt = null,
             )
-            dao.upsertIdea(entity)
-            enqueueIdeaEvent(coupleId, "CREATE", entity)
+            database.withTransaction {
+                dao.upsertIdea(entity)
+                enqueueIdeaEvent(coupleId, "CREATE", entity)
+            }
         }
         Result.success(Unit)
     } catch (e: CancellationException) {
@@ -606,8 +697,10 @@ class CoupleRepository(
         val now = System.currentTimeMillis()
         val local = dao.getIdeaById(idea.id) ?: return Result.failure(IllegalStateException("Идея не найдена"))
         val updated = local.copy(done = !local.done, revision = local.revision + 1L, updatedAt = now)
-        dao.upsertIdea(updated)
-        enqueueIdeaEvent(coupleId, "UPDATE", updated)
+        database.withTransaction {
+            dao.upsertIdea(updated)
+            enqueueIdeaEvent(coupleId, "UPDATE", updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -619,8 +712,10 @@ class CoupleRepository(
         val now = System.currentTimeMillis()
         val local = dao.getIdeaById(idea.id) ?: return Result.failure(IllegalStateException("Идея не найдена"))
         val updated = local.copy(favorite = !local.favorite, revision = local.revision + 1L, updatedAt = now)
-        dao.upsertIdea(updated)
-        enqueueIdeaEvent(coupleId, "UPDATE", updated)
+        database.withTransaction {
+            dao.upsertIdea(updated)
+            enqueueIdeaEvent(coupleId, "UPDATE", updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -632,8 +727,10 @@ class CoupleRepository(
         val now = System.currentTimeMillis()
         val local = dao.getIdeaById(ideaId) ?: return Result.success(Unit)
         val tombstone = local.copy(deletedAt = now, revision = local.revision + 1L, updatedAt = now)
-        dao.upsertIdea(tombstone)
-        enqueueIdeaEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertIdea(tombstone)
+            enqueueIdeaEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -670,8 +767,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertSpecialDate(entity)
-        enqueueDateEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertSpecialDate(entity)
+            enqueueDateEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -683,8 +782,10 @@ class CoupleRepository(
         val now = System.currentTimeMillis()
         val local = dao.getSpecialDateById(dateId) ?: return Result.success(Unit)
         val tombstone = local.copy(deletedAt = now, revision = local.revision + 1L, updatedAt = now)
-        dao.upsertSpecialDate(tombstone)
-        enqueueDateEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertSpecialDate(tombstone)
+            enqueueDateEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -730,8 +831,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertMemory(entity)
-        enqueueMemoryEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertMemory(entity)
+            enqueueMemoryEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -751,8 +854,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertMemory(tombstone)
-        enqueueMemoryEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertMemory(tombstone)
+            enqueueMemoryEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -805,8 +910,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertWishlistItem(entity)
-        enqueueWishlistEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertWishlistItem(entity)
+            enqueueWishlistEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -823,8 +930,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertWishlistItem(updated)
-        enqueueWishlistEvent(coupleId, "UPDATE", updated)
+        database.withTransaction {
+            dao.upsertWishlistItem(updated)
+            enqueueWishlistEvent(coupleId, "UPDATE", updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -840,8 +949,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertWishlistItem(tombstone)
-        enqueueWishlistEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertWishlistItem(tombstone)
+            enqueueWishlistEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -887,8 +998,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertGame(entity)
-        enqueueGameEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertGame(entity)
+            enqueueGameEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -914,8 +1027,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertGame(updated)
-        enqueueGameEvent(coupleId, "UPDATE", updated)
+        database.withTransaction {
+            dao.upsertGame(updated)
+            enqueueGameEvent(coupleId, "UPDATE", updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -931,8 +1046,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertGame(tombstone)
-        enqueueGameEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertGame(tombstone)
+            enqueueGameEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e

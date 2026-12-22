@@ -75,6 +75,7 @@ private fun AppContent(
                         }
                         val database = OnlyForUsDatabase.getInstance(app)
                         CoupleViewModel(
+                            appContext = app.applicationContext,
                             repository = CoupleRepository(
                                 appContext = app,
                                 dao = database.dao(),

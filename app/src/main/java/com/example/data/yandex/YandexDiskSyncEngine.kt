@@ -2,6 +2,7 @@ package com.example.data.yandex
 
 import android.content.Context
 import com.example.data.OperationType
+import com.example.data.PartnerAvatars
 import com.example.data.friendlyNetworkError
 import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.DateIdeaEntity
@@ -44,7 +45,7 @@ class YandexDiskSyncEngine(
     private val diskClient: YandexDiskClient,
     private val sessionStore: YandexSessionStore,
 ) {
-    private val syncMutex = Mutex()
+    private val syncMutex = processSyncMutex
     private val safeFileRegex = Regex("^[A-Za-z0-9._-]{4,120}$")
 
     suspend fun syncCoupleSpace(coupleId: String): Result<Unit> = syncMutex.withLock {
@@ -69,12 +70,16 @@ class YandexDiskSyncEngine(
                 val pending = dao.getPendingOps(coupleId)
                 for (op in pending) {
                     try {
-                        if (!op.photoLocalPath.isNullOrBlank() && !op.photoRemoteName.isNullOrBlank()) {
+                        if (!op.photoRemoteName.isNullOrBlank()) {
                             val safeName = sanitizeMediaName(op.photoRemoteName)
-                            val localFile = File(op.photoLocalPath)
-                            if (safeName != null && localFile.exists()) {
-                                diskClient.uploadFile("$mediaDir/$safeName", localFile)
+                                ?: error("Недопустимое имя фотографии в очереди синхронизации")
+                            val localPath = op.photoLocalPath
+                                ?: error("Для фотографии $safeName отсутствует локальный файл. Запись оставлена в очереди.")
+                            val localFile = File(localPath)
+                            check(localFile.isFile) {
+                                "Локальная фотография $safeName не найдена. Запись оставлена в очереди."
                             }
+                            diskClient.uploadFile("$mediaDir/$safeName", localFile)
                         }
                         val fileName = "${op.createdAt}_${sanitizeSegment(op.opId)}.json"
                         diskClient.uploadText("$changesDir/$fileName", op.payloadJson)
@@ -111,17 +116,11 @@ class YandexDiskSyncEngine(
                     }
                 }
 
-                // 5. Recompute deterministic hug count from deduplicated hug events + local baseline
+                // 5. Refresh the metadata snapshot. Hug counts are updated atomically
+                // with their deduplication markers, so a global event count is unnecessary.
                 currentStep = "uploadCoupleSnapshot"
                 dao.getCoupleSpace(coupleId)?.let { localCouple ->
-                    val hugEventsCount = dao.countProcessedHugs()
-                    if (hugEventsCount > localCouple.hugCount) {
-                        dao.upsertCoupleSpace(localCouple.copy(hugCount = hugEventsCount))
-                    }
-                    // Refresh couple.json snapshot
-                    diskClient.uploadText(coupleFile, serializeCoupleSnapshot(localCouple.copy(
-                        hugCount = maxOf(localCouple.hugCount, hugEventsCount),
-                    )))
+                    diskClient.uploadText(coupleFile, serializeCoupleSnapshot(localCouple))
                 }
 
                 // 6. Download missing memory photos from Yandex Disk media/
@@ -190,6 +189,11 @@ class YandexDiskSyncEngine(
         val remoteHelpPingAt = json.optLong("helpPingAt", 0L)
         val useRemoteHelpPing = local == null || remoteHelpPingAt > local.helpPingAt
 
+        val remoteLyovaAvatarUpdatedAt = json.optLong("lyovaAvatarUpdatedAt", 0L)
+        val useRemoteLyovaAvatar = local == null || remoteLyovaAvatarUpdatedAt > local.lyovaAvatarUpdatedAt
+        val remoteUlyashaAvatarUpdatedAt = json.optLong("ulyashaAvatarUpdatedAt", 0L)
+        val useRemoteUlyashaAvatar = local == null || remoteUlyashaAvatarUpdatedAt > local.ulyashaAvatarUpdatedAt
+
         val merged = CoupleSpaceEntity(
             id = coupleId,
             ownerUid = local?.ownerUid?.ifBlank { json.optString("ownerUid") }
@@ -218,6 +222,10 @@ class YandexDiskSyncEngine(
             helpPingMessage = if (useRemoteHelpPing) json.optString("helpPingMessage") else local.helpPingMessage,
             helpPingError = if (useRemoteHelpPing) json.optString("helpPingError") else local.helpPingError,
             helpPingSeenAt = maxOf(local?.helpPingSeenAt ?: 0L, json.optLong("helpPingSeenAt", 0L)),
+            lyovaAvatarKey = if (useRemoteLyovaAvatar) PartnerAvatars.sanitizeKey(json.optString("lyovaAvatarKey")) else local.lyovaAvatarKey,
+            lyovaAvatarUpdatedAt = if (useRemoteLyovaAvatar) remoteLyovaAvatarUpdatedAt else local.lyovaAvatarUpdatedAt,
+            ulyashaAvatarKey = if (useRemoteUlyashaAvatar) PartnerAvatars.sanitizeKey(json.optString("ulyashaAvatarKey")) else local.ulyashaAvatarKey,
+            ulyashaAvatarUpdatedAt = if (useRemoteUlyashaAvatar) remoteUlyashaAvatarUpdatedAt else local.ulyashaAvatarUpdatedAt,
             revision = maxOf(local?.revision ?: 0L, json.optLong("revision", 0L)),
             createdAt = minPositive(local?.createdAt ?: 0L, json.optLong("createdAt", 0L)),
             updatedAt = maxOf(local?.updatedAt ?: 0L, json.optLong("updatedAt", 0L)),
@@ -258,18 +266,18 @@ class YandexDiskSyncEngine(
     private suspend fun mergeHugEvent(coupleId: String, opId: String, data: JSONObject) {
         val hugKey = if (opId.startsWith("hug_")) opId else "hug_$opId"
         if (dao.isEventProcessed(hugKey)) return
-        dao.markEventProcessed(ProcessedEventEntity(hugKey, System.currentTimeMillis()))
         val local = dao.getCoupleSpace(coupleId) ?: return
         val sentAt = data.optLong("lastHugAt", 0L)
         val sender = data.optString("sender").ifBlank { local.lastHugBy }
         val isNewer = sentAt >= local.lastHugAt
-        dao.upsertCoupleSpace(
+        dao.applyRemoteHug(
             local.copy(
                 hugCount = local.hugCount + 1L,
                 lastHugBy = if (isNewer) sender else local.lastHugBy,
                 lastHugAt = maxOf(local.lastHugAt, sentAt),
                 updatedAt = maxOf(local.updatedAt, sentAt),
             ),
+            ProcessedEventEntity(hugKey, System.currentTimeMillis()),
         )
     }
 
@@ -487,6 +495,7 @@ class YandexDiskSyncEngine(
     }
 
     companion object {
+        private val processSyncMutex = Mutex()
         private const val TAG = "YandexSyncEngine"
         const val ENTITY_COUPLE = "COUPLE"
         const val ENTITY_HUG = "HUG"
@@ -517,6 +526,10 @@ class YandexDiskSyncEngine(
             put("helpPingMessage", entity.helpPingMessage)
             put("helpPingError", entity.helpPingError)
             put("helpPingSeenAt", entity.helpPingSeenAt)
+            put("lyovaAvatarKey", PartnerAvatars.sanitizeKey(entity.lyovaAvatarKey))
+            put("lyovaAvatarUpdatedAt", entity.lyovaAvatarUpdatedAt)
+            put("ulyashaAvatarKey", PartnerAvatars.sanitizeKey(entity.ulyashaAvatarKey))
+            put("ulyashaAvatarUpdatedAt", entity.ulyashaAvatarUpdatedAt)
             put("revision", entity.revision)
             put("createdAt", entity.createdAt)
             put("updatedAt", entity.updatedAt)

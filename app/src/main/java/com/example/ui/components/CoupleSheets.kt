@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import android.content.Intent
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -92,6 +93,7 @@ import com.example.data.MoodType
 import com.example.data.NoteCategory
 import com.example.data.NotePaperTint
 import com.example.data.Partner
+import com.example.data.PartnerAvatars
 import com.example.data.SyncStatus
 import com.example.ui.AiTextUiState
 import com.example.ui.GigaChatConfigUiState
@@ -103,16 +105,21 @@ fun ProfileSwitcherSheet(
     coupleId: String,
     memberCount: Int,
     activePartner: Partner,
+    lyovaAvatarKey: String,
+    ulyashaAvatarKey: String,
     startDateEpochDay: Long?,
     syncStatus: SyncStatus,
     gigaChatConfigState: GigaChatConfigUiState,
     themeStyle: ThemeStyle,
     onThemeStyleChange: (ThemeStyle) -> Unit,
     onSyncNow: () -> Unit,
+    onExportBackup: (Uri) -> Unit,
+    onImportBackup: (Uri) -> Unit,
     onUpdateFolderPath: (String) -> Unit,
     onSaveGigaChatKey: (String) -> Unit,
     onClearGigaChatKey: () -> Unit,
     onSelectPartner: (Partner) -> Unit,
+    onAvatarChange: (Partner, String) -> Unit,
     onPickStartDate: () -> Unit,
     onCodeCopied: () -> Unit,
     onSignOut: () -> Unit,
@@ -126,6 +133,16 @@ fun ProfileSwitcherSheet(
     var isEditingGigaChat by remember { mutableStateOf(false) }
     var gigaChatKeyDraft by remember { mutableStateOf("") }
     var showGigaChatKey by remember { mutableStateOf(false) }
+    var restoreBackupUri by remember { mutableStateOf<Uri?>(null) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+        onResult = { uri -> if (uri != null) onExportBackup(uri) },
+    )
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> if (uri != null) restoreBackupUri = uri },
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -211,7 +228,46 @@ fun ProfileSwitcherSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(18.dp))
+            Text(
+                text = "Аватарки вашей пары",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Выберите отдельный образ для каждого профиля. Выбор появится и на втором телефоне после синхронизации.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Partner.entries.forEach { partner ->
+                val selectedKey = if (partner == Partner.LYOVA) lyovaAvatarKey else ulyashaAvatarKey
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PartnerAvatar(partner = partner, size = 42.dp, avatarKey = selectedKey)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = partner.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PartnerAvatars.options.forEach { option ->
+                        FilterChip(
+                            selected = selectedKey == option.key,
+                            onClick = { onAvatarChange(partner, option.key) },
+                            label = { Text("${option.emoji} ${option.label}") },
+                            modifier = Modifier.testTag("avatar_${partner.name.lowercase()}_${option.key}"),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
 
             // Yandex Disk Sync & Invite Code Card
             Surface(
@@ -378,6 +434,33 @@ fun ProfileSwitcherSheet(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(if (syncStatus.isSyncing) "Синхронизация…" else "Синхронизировать")
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Резервная копия",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Экспорт включает данные пары, очередь синхронизации и доступные фотографии. Токены Яндекс ID и ключ ИИ не экспортируются. Файл не зашифрован.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { exportBackupLauncher.launch("OnlyForUs-backup.zip") },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth().height(46.dp).testTag("export_backup_button"),
+                    ) {
+                        Text("Создать резервную копию")
+                    }
+                    OutlinedButton(
+                        onClick = { importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "application/x-zip-compressed")) },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth().height(46.dp).testTag("import_backup_button"),
+                    ) {
+                        Text("Восстановить из копии")
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -722,6 +805,27 @@ fun ProfileSwitcherSheet(
                         }
                     }
                 }
+            }
+
+            restoreBackupUri?.let { uri ->
+                AlertDialog(
+                    onDismissRequest = { restoreBackupUri = null },
+                    title = { Text("Восстановить резервную копию?") },
+                    text = {
+                        Text("Текущие локальные данные приложения будут заменены содержимым архива. Сначала убедитесь, что у вас есть свежая копия текущих данных.")
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                onImportBackup(uri)
+                                restoreBackupUri = null
+                            },
+                        ) { Text("Восстановить") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { restoreBackupUri = null }) { Text("Отмена") }
+                    },
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))

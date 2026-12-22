@@ -50,6 +50,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +76,7 @@ import com.example.data.GameDoc
 import com.example.data.GameStatus
 import com.example.data.MoodType
 import com.example.data.Partner
+import com.example.ui.components.LocalPartnerAvatarKeys
 import com.example.data.SyncStatus
 import com.example.data.gigachat.GigaChatKeyStore
 import com.example.data.yandex.YandexSessionStore
@@ -125,6 +127,10 @@ fun CoupleApp(
 ) {
     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val cancelAndSignOut = {
+        viewModel.cancelBackgroundSync()
+        onSignOut()
+    }
 
     when (val state = screenState) {
         is CoupleScreenState.Loading -> {
@@ -153,7 +159,7 @@ fun CoupleApp(
                 errorMessage = state.errorMessage,
                 onCreateCouple = viewModel::createCoupleSpace,
                 onJoinCouple = viewModel::joinCoupleSpace,
-                onSignOut = onSignOut,
+                onSignOut = cancelAndSignOut,
             )
         }
 
@@ -180,7 +186,7 @@ fun CoupleApp(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                    Button(onClick = onSignOut) {
+                    Button(onClick = cancelAndSignOut) {
                         Text("Выйти и попробовать снова")
                     }
                 }
@@ -188,15 +194,22 @@ fun CoupleApp(
         }
 
         is CoupleScreenState.Ready -> {
-            CoupleReadyScaffold(
-                uiState = state.data,
-                syncStatus = syncStatus,
-                viewModel = viewModel,
-                sessionStore = sessionStore,
-                themeStyle = themeStyle,
-                onThemeStyleChange = onThemeStyleChange,
-                onSignOut = onSignOut,
-            )
+            CompositionLocalProvider(
+                LocalPartnerAvatarKeys provides mapOf(
+                    Partner.LYOVA to state.data.couple.lyovaAvatarKey,
+                    Partner.ULYASHA to state.data.couple.ulyashaAvatarKey,
+                ),
+            ) {
+                CoupleReadyScaffold(
+                    uiState = state.data,
+                    syncStatus = syncStatus,
+                    viewModel = viewModel,
+                    sessionStore = sessionStore,
+                    themeStyle = themeStyle,
+                    onThemeStyleChange = onThemeStyleChange,
+                    onSignOut = cancelAndSignOut,
+                )
+            }
         }
     }
 }
@@ -496,12 +509,16 @@ private fun CoupleReadyScaffold(
             coupleId = uiState.coupleId,
             memberCount = uiState.memberCount,
             activePartner = uiState.activePartner,
+            lyovaAvatarKey = uiState.couple.lyovaAvatarKey,
+            ulyashaAvatarKey = uiState.couple.ulyashaAvatarKey,
             startDateEpochDay = uiState.couple.startDateEpochDay,
             syncStatus = syncStatus,
             gigaChatConfigState = gigaChatConfigState,
             themeStyle = themeStyle,
             onThemeStyleChange = onThemeStyleChange,
             onSyncNow = viewModel::syncNow,
+            onExportBackup = viewModel::exportBackup,
+            onImportBackup = viewModel::restoreBackup,
             onUpdateFolderPath = viewModel::updateSharedFolderPath,
             onSaveGigaChatKey = aiViewModel::saveGigaChatKey,
             onClearGigaChatKey = aiViewModel::clearGigaChatKey,
@@ -509,6 +526,7 @@ private fun CoupleReadyScaffold(
                 viewModel.setActivePartner(it)
                 showProfileSheet = false
             },
+            onAvatarChange = viewModel::setPartnerAvatar,
             onPickStartDate = { showStartDatePicker = true },
             onCodeCopied = {
                 viewModel.notifyCodeCopied()

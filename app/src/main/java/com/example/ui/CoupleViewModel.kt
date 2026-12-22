@@ -1,5 +1,9 @@
 package com.example.ui
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -25,6 +29,8 @@ import com.example.data.WishlistItemDoc
 import com.example.data.WishlistPriority
 import com.example.data.friendlyNetworkError
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -167,7 +173,30 @@ private data class SetupBusyState(
 class CoupleViewModel(
     private val repository: CoupleRepository,
     private val currentUserId: String,
+    private val appContext: Context,
 ) : ViewModel() {
+
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (hasInternet) {
+                viewModelScope.launch {
+                    currentReady?.coupleId?.takeIf { it.isNotBlank() }?.let(::triggerBackgroundSync)
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        runCatching {
+            connectivityManager.unregisterNetworkCallback(networkCallback)
+        }
+        super.onCleared()
+    }
 
     private val filters = MutableStateFlow(FilterState())
     private val setupState = MutableStateFlow(SetupBusyState())
@@ -179,6 +208,8 @@ class CoupleViewModel(
 
     private var initialSyncStartedForCoupleId: String? = null
     private var authErrorNotified = false
+    private var syncJob: Job? = null
+    private var syncRequestVersion = 0L
 
     val screenState: StateFlow<CoupleScreenState> = repository.observeUserProfile(currentUserId)
         .flatMapLatest { userProfile ->
@@ -294,25 +325,64 @@ class CoupleViewModel(
     private val currentReady: CoupleUiState?
         get() = (screenState.value as? CoupleScreenState.Ready)?.data
 
+    init {
+        runCatching {
+            connectivityManager.registerDefaultNetworkCallback(networkCallback)
+        }.onFailure { Log.w(TAG, "Could not register network callback", it) }
+    }
+
     // --- Sync ---
 
     private fun triggerBackgroundSync(coupleId: String) {
-        viewModelScope.launch {
-            repository.syncNow(coupleId)
-                .onSuccess { authErrorNotified = false }
-                .onFailure { error ->
-                    if (error is CancellationException) throw error
-                    Log.w(TAG, "Background sync deferred: ${error.message}")
-                    if (!authErrorNotified && error is SyncApiException && error.httpCode in setOf(401, 403)) {
-                        authErrorNotified = true
-                        _toastEvents.tryEmit(friendlyNetworkError(error))
+        // Durable request: WorkManager waits for connectivity and retries after transient failures.
+        repository.enqueueBackgroundSync(coupleId)
+        syncRequestVersion += 1L
+        if (syncJob?.isActive == true) return
+
+        // Coalesce rapid edits without cancelling a sync that is already using the network.
+        syncJob = viewModelScope.launch {
+            while (true) {
+                delay(SYNC_DEBOUNCE_MILLIS)
+                val versionBeingSynced = syncRequestVersion
+                repository.syncNow(coupleId)
+                    .onSuccess { authErrorNotified = false }
+                    .onFailure { error ->
+                        if (error is CancellationException) throw error
+                        Log.w(TAG, "Background sync deferred: ${error.message}")
+                        if (!authErrorNotified && error is SyncApiException && error.httpCode in setOf(401, 403)) {
+                            authErrorNotified = true
+                            _toastEvents.tryEmit(friendlyNetworkError(error))
+                        }
                     }
-                }
+                if (syncRequestVersion == versionBeingSynced) break
+            }
         }
+    }
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            repository.exportBackup(uri)
+                .onSuccess { _toastEvents.tryEmit("Резервная копия сохранена") }
+                .onFailure { error -> _toastEvents.tryEmit("Не удалось создать копию: ${error.localizedMessage ?: "ошибка"}") }
+        }
+    }
+
+    fun restoreBackup(uri: Uri) {
+        viewModelScope.launch {
+            repository.restoreBackup(uri)
+                .onSuccess { _toastEvents.tryEmit("Резервная копия восстановлена. Синхронизация поставлена в очередь.") }
+                .onFailure { error -> _toastEvents.tryEmit("Не удалось восстановить копию: ${error.localizedMessage ?: "ошибка"}") }
+        }
+    }
+
+    fun cancelBackgroundSync() {
+        (currentReady?.coupleId ?: initialSyncStartedForCoupleId)
+            ?.let(repository::cancelBackgroundSync)
     }
 
     fun syncNow() {
         val ready = currentReady ?: return
+        repository.enqueueBackgroundSync(ready.coupleId)
         viewModelScope.launch {
             repository.syncNow(ready.coupleId)
                 .onSuccess { _toastEvents.tryEmit("Синхронизация с Яндекс Диском завершена") }
@@ -381,6 +451,15 @@ class CoupleViewModel(
             repository.updateRole(partner).onFailure {
                 _toastEvents.tryEmit("Не удалось обновить профиль")
             }
+        }
+    }
+
+    fun setPartnerAvatar(partner: Partner, avatarKey: String) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.setPartnerAvatar(ready.coupleId, partner, avatarKey)
+                .onSuccess { triggerBackgroundSync(ready.coupleId) }
+                .onFailure { _toastEvents.tryEmit("Не удалось сохранить аватар") }
         }
     }
 
@@ -752,5 +831,6 @@ class CoupleViewModel(
     private companion object {
         const val TAG = "CoupleVM"
         const val STOP_TIMEOUT_MILLIS = 5_000L
+        private const val SYNC_DEBOUNCE_MILLIS = 650L
     }
 }
