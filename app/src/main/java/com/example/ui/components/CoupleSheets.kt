@@ -309,8 +309,8 @@ fun ProfileSwitcherSheet(
                                 text = when {
                                     syncStatus.isSyncing -> "Синхронизация с Яндекс Диском…"
                                     syncStatus.lastError != null -> "Офлайн — изменения в очереди"
-                                    memberCount >= 2 -> "Яндекс Диск синхронизирован (2 из 2)"
-                                    else -> "Яндекс Диск подключён (1 из 2)"
+                                    memberCount >= 2 -> "Участников пары: 2 из 2"
+                                    else -> "Участников пары: 1 из 2"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
