@@ -487,8 +487,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertNote(entity)
-        enqueueNoteEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertNote(entity)
+            enqueueNoteEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -504,8 +506,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertNote(updated)
-        enqueueNoteEvent(coupleId, "UPDATE", updated)
+        database.withTransaction {
+            dao.upsertNote(updated)
+            enqueueNoteEvent(coupleId, "UPDATE", updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -521,8 +525,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertNote(tombstone)
-        enqueueNoteEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertNote(tombstone)
+            enqueueNoteEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -561,8 +567,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertIdea(entity)
-        enqueueIdeaEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertIdea(entity)
+            enqueueIdeaEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -603,8 +611,10 @@ class CoupleRepository(
                 updatedAt = ts,
                 deletedAt = null,
             )
-            dao.upsertIdea(entity)
-            enqueueIdeaEvent(coupleId, "CREATE", entity)
+            database.withTransaction {
+                dao.upsertIdea(entity)
+                enqueueIdeaEvent(coupleId, "CREATE", entity)
+            }
         }
         Result.success(Unit)
     } catch (e: CancellationException) {
@@ -648,8 +658,10 @@ class CoupleRepository(
                 updatedAt = ts,
                 deletedAt = null,
             )
-            dao.upsertIdea(entity)
-            enqueueIdeaEvent(coupleId, "CREATE", entity)
+            database.withTransaction {
+                dao.upsertIdea(entity)
+                enqueueIdeaEvent(coupleId, "CREATE", entity)
+            }
         }
         Result.success(Unit)
     } catch (e: CancellationException) {
@@ -662,8 +674,10 @@ class CoupleRepository(
         val now = System.currentTimeMillis()
         val local = dao.getIdeaById(idea.id) ?: return Result.failure(IllegalStateException("Идея не найдена"))
         val updated = local.copy(done = !local.done, revision = local.revision + 1L, updatedAt = now)
-        dao.upsertIdea(updated)
-        enqueueIdeaEvent(coupleId, "UPDATE", updated)
+        database.withTransaction {
+            dao.upsertIdea(updated)
+            enqueueIdeaEvent(coupleId, "UPDATE", updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -675,8 +689,10 @@ class CoupleRepository(
         val now = System.currentTimeMillis()
         val local = dao.getIdeaById(idea.id) ?: return Result.failure(IllegalStateException("Идея не найдена"))
         val updated = local.copy(favorite = !local.favorite, revision = local.revision + 1L, updatedAt = now)
-        dao.upsertIdea(updated)
-        enqueueIdeaEvent(coupleId, "UPDATE", updated)
+        database.withTransaction {
+            dao.upsertIdea(updated)
+            enqueueIdeaEvent(coupleId, "UPDATE", updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -688,8 +704,10 @@ class CoupleRepository(
         val now = System.currentTimeMillis()
         val local = dao.getIdeaById(ideaId) ?: return Result.success(Unit)
         val tombstone = local.copy(deletedAt = now, revision = local.revision + 1L, updatedAt = now)
-        dao.upsertIdea(tombstone)
-        enqueueIdeaEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertIdea(tombstone)
+            enqueueIdeaEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -726,8 +744,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertSpecialDate(entity)
-        enqueueDateEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertSpecialDate(entity)
+            enqueueDateEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -739,8 +759,10 @@ class CoupleRepository(
         val now = System.currentTimeMillis()
         val local = dao.getSpecialDateById(dateId) ?: return Result.success(Unit)
         val tombstone = local.copy(deletedAt = now, revision = local.revision + 1L, updatedAt = now)
-        dao.upsertSpecialDate(tombstone)
-        enqueueDateEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertSpecialDate(tombstone)
+            enqueueDateEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -786,8 +808,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertMemory(entity)
-        enqueueMemoryEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertMemory(entity)
+            enqueueMemoryEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -807,8 +831,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertMemory(tombstone)
-        enqueueMemoryEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertMemory(tombstone)
+            enqueueMemoryEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -861,8 +887,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertWishlistItem(entity)
-        enqueueWishlistEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertWishlistItem(entity)
+            enqueueWishlistEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -879,8 +907,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertWishlistItem(updated)
-        enqueueWishlistEvent(coupleId, "UPDATE", updated)
+        database.withTransaction {
+            dao.upsertWishlistItem(updated)
+            enqueueWishlistEvent(coupleId, "UPDATE", updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -896,8 +926,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertWishlistItem(tombstone)
-        enqueueWishlistEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertWishlistItem(tombstone)
+            enqueueWishlistEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -943,8 +975,10 @@ class CoupleRepository(
             updatedAt = now,
             deletedAt = null,
         )
-        dao.upsertGame(entity)
-        enqueueGameEvent(coupleId, "CREATE", entity)
+        database.withTransaction {
+            dao.upsertGame(entity)
+            enqueueGameEvent(coupleId, "CREATE", entity)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -970,8 +1004,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertGame(updated)
-        enqueueGameEvent(coupleId, "UPDATE", updated)
+        database.withTransaction {
+            dao.upsertGame(updated)
+            enqueueGameEvent(coupleId, "UPDATE", updated)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -987,8 +1023,10 @@ class CoupleRepository(
             revision = local.revision + 1L,
             updatedAt = now,
         )
-        dao.upsertGame(tombstone)
-        enqueueGameEvent(coupleId, "DELETE", tombstone)
+        database.withTransaction {
+            dao.upsertGame(tombstone)
+            enqueueGameEvent(coupleId, "DELETE", tombstone)
+        }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
