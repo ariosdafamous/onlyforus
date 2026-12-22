@@ -25,6 +25,8 @@ import com.example.data.WishlistItemDoc
 import com.example.data.WishlistPriority
 import com.example.data.friendlyNetworkError
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -179,6 +181,7 @@ class CoupleViewModel(
 
     private var initialSyncStartedForCoupleId: String? = null
     private var authErrorNotified = false
+    private var syncJob: Job? = null
 
     val screenState: StateFlow<CoupleScreenState> = repository.observeUserProfile(currentUserId)
         .flatMapLatest { userProfile ->
@@ -297,7 +300,13 @@ class CoupleViewModel(
     // --- Sync ---
 
     private fun triggerBackgroundSync(coupleId: String) {
-        viewModelScope.launch {
+        // Durable request: WorkManager waits for connectivity and retries after transient failures.
+        repository.enqueueBackgroundSync(coupleId)
+
+        // Keep the foreground experience snappy, while coalescing rapid successive edits.
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            delay(SYNC_DEBOUNCE_MILLIS)
             repository.syncNow(coupleId)
                 .onSuccess { authErrorNotified = false }
                 .onFailure { error ->
@@ -761,5 +770,6 @@ class CoupleViewModel(
     private companion object {
         const val TAG = "CoupleVM"
         const val STOP_TIMEOUT_MILLIS = 5_000L
+        private const val SYNC_DEBOUNCE_MILLIS = 650L
     }
 }
