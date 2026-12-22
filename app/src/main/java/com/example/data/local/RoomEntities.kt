@@ -1,5 +1,6 @@
 package com.example.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.example.data.CoupleSpaceDoc
@@ -57,10 +58,10 @@ data class CoupleSpaceEntity(
     val helpPingMessage: String = "",
     val helpPingError: String = "",
     val helpPingSeenAt: Long = 0L,
-    val lyovaAvatarKey: String = "default",
-    val lyovaAvatarUpdatedAt: Long = 0L,
-    val ulyashaAvatarKey: String = "default",
-    val ulyashaAvatarUpdatedAt: Long = 0L,
+    @ColumnInfo(defaultValue = "'default'") val lyovaAvatarKey: String = "default",
+    @ColumnInfo(defaultValue = "0") val lyovaAvatarUpdatedAt: Long = 0L,
+    @ColumnInfo(defaultValue = "'default'") val ulyashaAvatarKey: String = "default",
+    @ColumnInfo(defaultValue = "0") val ulyashaAvatarUpdatedAt: Long = 0L,
     val revision: Long,
     val createdAt: Long,
     val updatedAt: Long,
