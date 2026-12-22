@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import com.example.data.PartnerAvatars
 import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.DateIdeaEntity
 import com.example.data.local.GameEntity
@@ -282,6 +283,34 @@ class CoupleRepository(
             revision = current.revision + 1L,
             updatedAt = now,
         )
+        dao.upsertCoupleSpace(updated)
+        enqueueCoupleEvent(coupleId, updated)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun setPartnerAvatar(coupleId: String, partner: Partner, avatarKey: String): Result<Unit> = try {
+        val safeKey = PartnerAvatars.sanitizeKey(avatarKey)
+        val now = System.currentTimeMillis()
+        val current = dao.getCoupleSpace(coupleId)
+            ?: return Result.failure(IllegalStateException("Пара не найдена"))
+        val updated = when (partner) {
+            Partner.LYOVA -> current.copy(
+                lyovaAvatarKey = safeKey,
+                lyovaAvatarUpdatedAt = now,
+                revision = current.revision + 1L,
+                updatedAt = now,
+            )
+            Partner.ULYASHA -> current.copy(
+                ulyashaAvatarKey = safeKey,
+                ulyashaAvatarUpdatedAt = now,
+                revision = current.revision + 1L,
+                updatedAt = now,
+            )
+        }
         dao.upsertCoupleSpace(updated)
         enqueueCoupleEvent(coupleId, updated)
         Result.success(Unit)
