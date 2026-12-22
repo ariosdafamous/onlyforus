@@ -131,11 +131,12 @@ class CoupleBackupManager(
 
     suspend fun restoreFrom(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         val stagedMedia = linkedMapOf<String, File>()
+        val stagingDir = File(context.cacheDir, "backup_restore_${System.currentTimeMillis()}")
         try {
+            stagingDir.mkdirs()
             var manifest: JSONObject? = null
             var dataBytes: ByteArray? = null
             var totalMediaBytes = 0L
-            val stagingDir = File(context.cacheDir, "backup_restore_${System.currentTimeMillis()}").apply { mkdirs() }
 
             context.contentResolver.openInputStream(uri)?.use { input ->
                 ZipInputStream(input).use { zip ->
@@ -225,6 +226,7 @@ class CoupleBackupManager(
             stagingDir.deleteRecursively()
             Result.success(Unit)
         } catch (error: Exception) {
+            stagingDir.deleteRecursively()
             Result.failure(error)
         }
     }
