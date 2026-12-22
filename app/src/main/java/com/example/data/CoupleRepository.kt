@@ -376,8 +376,7 @@ class CoupleRepository(
     }
 
     suspend fun setHomePhoto(coupleId: String, photoUri: Uri?): Result<Unit> = try {
-        val current = dao.getCoupleSpace(coupleId)
-            ?: return Result.failure(IllegalStateException("Пара не найдена"))
+        val current = requireCoupleMember(coupleId)
         val now = System.currentTimeMillis()
         val remoteName = if (photoUri != null) "home_${UUID.randomUUID()}.img" else null
         val localPath = if (photoUri != null && remoteName != null) {
@@ -1083,6 +1082,14 @@ class CoupleRepository(
             ?: throw IllegalArgumentException("Пара не найдена")
         val members = couple.memberUidsCsv.split(",").filter { it.isNotBlank() }
         require(currentUserId in members) { "Нет доступа к вишлисту этой пары" }
+        return couple
+    }
+
+    private suspend fun requireCoupleMember(coupleId: String): CoupleSpaceEntity {
+        val couple = dao.getCoupleSpace(coupleId)
+            ?: throw IllegalArgumentException("Пара не найдена")
+        val members = couple.memberUidsCsv.split(",").filter { it.isNotBlank() }
+        require(currentUserId in members) { "Нет доступа к фотографиям этой пары" }
         return couple
     }
 

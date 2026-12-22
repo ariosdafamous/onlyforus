@@ -6,8 +6,10 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Room databases and preferences contain couple data and can contain auth state. -->
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <!-- Cached media is restore-managed by CoupleBackupManager, not Android Backup. -->
+    <exclude domain="file" path="home_photo/" />
+    <exclude domain="file" path="memories/" />
 </full-backup-content>

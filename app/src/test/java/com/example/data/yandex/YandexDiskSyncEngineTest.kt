@@ -373,6 +373,27 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun coupleRepository_rejectsHomePhotoChangeForAnotherCouple() = runBlocking {
+        withTwoRepositories { context, _, _, repositoryA, _, daoA, _, _ ->
+            val foreignCoupleId = "foreign-couple"
+            daoA.upsertCoupleSpace(
+                couple().copy(
+                    id = foreignCoupleId,
+                    ownerUid = "foreign-owner",
+                    memberUidsCsv = "foreign-owner,foreign-partner",
+                ),
+            )
+            val foreignPhoto = File(context.cacheDir, "foreign-home.jpg").apply {
+                writeBytes(byteArrayOf(1, 2, 3))
+            }
+
+            assertTrue(repositoryA.setHomePhoto(foreignCoupleId, Uri.fromFile(foreignPhoto)).isFailure)
+            assertNull(daoA.getCoupleSpace(foreignCoupleId)?.homePhotoRemoteName)
+            assertTrue(daoA.getPendingOps(foreignCoupleId).isEmpty())
+        }
+    }
+
+    @Test
     fun coupleRepository_keepsWishlistOutboxAcrossUploadFailureAndRetriesAfterRecovery() = runBlocking {
         withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, _, remote ->
             assertTrue(
