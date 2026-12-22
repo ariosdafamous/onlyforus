@@ -79,6 +79,11 @@ class CoupleBackupManager(
                                         it.matches(Regex("[A-Za-z0-9._-]{4,120}"))
                                     }
                                     val file = path?.let(::File)
+                                    if (table == "pending_sync_ops" && !remoteName.isNullOrBlank()) {
+                                        require(safeName != null && file?.isFile == true) {
+                                            "В очереди есть фотография для отправки, но её локальный файл недоступен. Сначала восстановите фото или завершите синхронизацию."
+                                        }
+                                    }
                                     if (safeName != null && file?.isFile == true) {
                                         mediaFiles["media/$safeName"] = file
                                     }
@@ -96,6 +101,14 @@ class CoupleBackupManager(
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
+            }
+
+            val distinctMedia = mediaFiles.values.distinct()
+            require(distinctMedia.all { it.length() <= MAX_MEDIA_FILE_BYTES }) {
+                "Одна из фотографий превышает допустимый размер резервной копии."
+            }
+            require(distinctMedia.sumOf { it.length() } <= MAX_TOTAL_MEDIA_BYTES) {
+                "Общий размер фотографий превышает допустимый размер резервной копии."
             }
 
             val dataBytes = data.toString().toByteArray(Charsets.UTF_8)
