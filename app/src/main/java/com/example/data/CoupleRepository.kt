@@ -225,8 +225,22 @@ class CoupleRepository(
             }
 
             val remoteCoupleRaw = diskClient.downloadText("$normalizedFolder/couple.json")
-            val remoteJson = remoteCoupleRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
-            val resolvedCoupleId = remoteJson?.optString("id")?.takeIf { it.isNotBlank() } ?: code
+                ?: return Result.failure(
+                    IllegalStateException(
+                        "В этой папке нет пространства OnlyForUs. Сначала владелец должен создать пространство, открыть доступ к этой папке на Яндекс Диске и пригласить вас с правом редактирования. После принятия приглашения укажите путь именно к общей папке.",
+                    ),
+                )
+            val remoteJson = runCatching { JSONObject(remoteCoupleRaw) }.getOrNull()
+                ?: return Result.failure(IllegalStateException("Файл пространства повреждён. Проверьте, что выбрана общая папка OnlyForUs."))
+            val resolvedCoupleId = remoteJson.optString("id").takeIf { it.isNotBlank() }
+                ?: return Result.failure(IllegalStateException("В общей папке нет кода пространства. Попросите владельца повторно открыть доступ к правильной папке."))
+            if (!resolvedCoupleId.equals(code, ignoreCase = true)) {
+                return Result.failure(
+                    IllegalStateException(
+                        "Код приглашения не совпадает с пространством в выбранной папке. Проверьте код и путь к общей папке Яндекс Диска.",
+                    ),
+                )
+            }
 
             val existingLocal = dao.getCoupleSpace(resolvedCoupleId)
             val members = buildSet {
