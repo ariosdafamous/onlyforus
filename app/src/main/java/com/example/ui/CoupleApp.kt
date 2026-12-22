@@ -513,6 +513,8 @@ private fun CoupleReadyScaffold(
             themeStyle = themeStyle,
             onThemeStyleChange = onThemeStyleChange,
             onSyncNow = viewModel::syncNow,
+            onExportBackup = viewModel::exportBackup,
+            onImportBackup = viewModel::restoreBackup,
             onUpdateFolderPath = viewModel::updateSharedFolderPath,
             onSaveGigaChatKey = aiViewModel::saveGigaChatKey,
             onClearGigaChatKey = aiViewModel::clearGigaChatKey,
