@@ -1,6 +1,5 @@
 package com.example.data.yandex
 
-import android.system.Os
 import com.example.data.SyncApiException
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -20,6 +19,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -117,7 +117,12 @@ class YandexDiskClientTest {
             httpClient = fake.client,
             atomicRename = { source, target ->
                 tempPaths += source.absolutePath
-                Os.rename(source.absolutePath, target.absolutePath)
+                Files.move(
+                    source.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
             },
         )
 
