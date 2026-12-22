@@ -83,7 +83,7 @@ fun CoupleSetupScreen(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Создайте новое пространство или подключитесь к партнёру по коду приглашения.",
+                text = "Создайте пространство на своём Яндекс Диске. Затем владелец должен открыть доступ к этой папке партнёру с правом редактирования. Партнёр принимает приглашение и подключается к той же общей папке по коду.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
