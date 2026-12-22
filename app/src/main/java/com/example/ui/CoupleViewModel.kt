@@ -183,9 +183,10 @@ class CoupleViewModel(
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            val coupleId = currentReady?.coupleId
-            if (hasInternet && !coupleId.isNullOrBlank()) {
-                triggerBackgroundSync(coupleId)
+            if (hasInternet) {
+                viewModelScope.launch {
+                    currentReady?.coupleId?.takeIf { it.isNotBlank() }?.let(::triggerBackgroundSync)
+                }
             }
         }
     }
