@@ -26,7 +26,8 @@ class YandexAccessTokenProvider(
         if (current.expiresAtMs > nowMs() + refreshWindowMs) {
             return current.accessToken
         }
-        val refreshToken = current.refreshToken?.takeIf { it.isNotBlank() } ?: return current.accessToken
+        val refreshToken = current.refreshToken?.takeIf { it.isNotBlank() }
+            ?: return current.accessToken.takeIf { current.expiresAtMs <= 0L }
 
         return refreshMutex.withLock {
             // Another request may have refreshed the session while this one waited.
@@ -35,7 +36,7 @@ class YandexAccessTokenProvider(
                 return@withLock latest.accessToken
             }
             val latestRefreshToken = latest.refreshToken?.takeIf { it.isNotBlank() }
-                ?: return@withLock latest.accessToken
+                ?: return@withLock latest.accessToken.takeIf { latest.expiresAtMs <= 0L }
             val tokens = oauthClient.refreshToken(latestRefreshToken)
             val refreshed = latest.copy(
                 accessToken = tokens.accessToken,
