@@ -136,11 +136,19 @@ class YandexOAuthClient(
                 val raw = response.body?.string().orEmpty()
                 val json = runCatching { JSONObject(raw) }.getOrNull()
                 if (!response.isSuccessful) {
+                    val errorCode = json?.optString("error")?.takeIf { it.isNotBlank() }
+                    if (errorCode == "invalid_grant") {
+                        throw SyncApiException(
+                            httpCode = 401,
+                            message = "Сессия Яндекса истекла или была отозвана. Войдите заново.",
+                            errorCode = errorCode,
+                        )
+                    }
                     val description = json?.optString("error_description")
                         ?.takeIf { it.isNotBlank() }
-                        ?: json?.optString("error")?.takeIf { it.isNotBlank() }
+                        ?: errorCode
                         ?: "Ошибка обновления токена Яндекс OAuth (${response.code})"
-                    throw SyncApiException(response.code, description)
+                    throw SyncApiException(response.code, description, errorCode)
                 }
                 val result = json ?: throw SyncApiException(502, "Яндекс OAuth вернул некорректный ответ")
                 val accessToken = result.optString("access_token").takeIf { it.isNotBlank() }
