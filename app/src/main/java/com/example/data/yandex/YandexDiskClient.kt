@@ -1,5 +1,6 @@
 package com.example.data.yandex
 
+import android.system.Os
 import com.example.data.SyncApiException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -13,6 +14,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 data class DiskResourceItem(
@@ -23,14 +25,17 @@ data class DiskResourceItem(
 )
 
 class YandexDiskClient(
-    private val tokenProvider: () -> String?,
+    private val tokenProvider: suspend () -> String?,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
         .writeTimeout(35, TimeUnit.SECONDS)
         .build(),
+    private val atomicRename: (File, File) -> Unit = { source, destination ->
+        Os.rename(source.absolutePath, destination.absolutePath)
+    },
 ) {
-    private fun requireToken(): String =
+    private suspend fun requireToken(): String =
         tokenProvider()?.takeIf { it.isNotBlank() }
             ?: throw SyncApiException(401, "Не выполнен вход через Яндекс ID")
 
@@ -200,26 +205,35 @@ class YandexDiskClient(
 
     suspend fun downloadFile(remotePath: String, destFile: File): Boolean = withContext(Dispatchers.IO) {
         val href = getDownloadHrefOrNull(remotePath) ?: return@withContext false
-        destFile.parentFile?.mkdirs()
-        val tempFile = File(destFile.parentFile, "${destFile.name}.tmp")
-        val request = Request.Builder().url(href).get().build()
-        httpClient.newCall(request).execute().use { response ->
-            if (response.code == 404) return@withContext false
-            if (!response.isSuccessful) {
-                throw parseError(response.code, response.body?.string().orEmpty())
-            }
-            val stream = response.body?.byteStream() ?: return@withContext false
-            stream.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output)
+        val parent = destFile.absoluteFile.parentFile
+            ?: throw IllegalArgumentException("Для файла загрузки не найдена родительская директория")
+        check(parent.isDirectory || parent.mkdirs()) {
+            "Не удалось создать директорию загрузки: ${parent.absolutePath}"
+        }
+        val tempFile = File.createTempFile("yandex-download-${UUID.randomUUID()}-", ".tmp", parent)
+        try {
+            val request = Request.Builder().url(href).get().build()
+            httpClient.newCall(request).execute().use { response ->
+                if (response.code == 404) return@withContext false
+                if (!response.isSuccessful) {
+                    throw parseError(response.code, response.body?.string().orEmpty())
                 }
+                val body = response.body ?: return@withContext false
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output)
+                        output.fd.sync()
+                    }
+                }
+                atomicRename(tempFile, destFile.absoluteFile)
+                true
             }
-            if (destFile.exists()) destFile.delete()
-            tempFile.renameTo(destFile)
+        } finally {
+            if (tempFile.exists()) tempFile.delete()
         }
     }
 
-    private fun getUploadHref(remotePath: String, overwrite: Boolean): HttpUrl {
+    private suspend fun getUploadHref(remotePath: String, overwrite: Boolean): HttpUrl {
         val token = requireToken()
         val request = Request.Builder()
             .url(
@@ -240,7 +254,7 @@ class YandexDiskClient(
         }
     }
 
-    private fun getDownloadHrefOrNull(remotePath: String): HttpUrl? {
+    private suspend fun getDownloadHrefOrNull(remotePath: String): HttpUrl? {
         val token = requireToken()
         val request = Request.Builder()
             .url(apiUrl("resources/download", mapOf("path" to remotePath)))

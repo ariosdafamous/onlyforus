@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -136,6 +137,7 @@ private fun PartnerWishlistChip(
 @Composable
 fun WishlistItemCard(
     item: WishlistItemDoc,
+    onEdit: () -> Unit,
     onTogglePurchased: () -> Unit,
     onDeleteConfirmed: () -> Unit,
 ) {
@@ -264,6 +266,17 @@ fun WishlistItemCard(
                         }
                     }
                 }
+            }
+            IconButton(
+                onClick = onEdit,
+                modifier = Modifier.testTag("wishlist_edit_${item.id}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = stringResource(R.string.cd_edit),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
             }
             IconButton(
                 onClick = { showDeleteDialog = true },

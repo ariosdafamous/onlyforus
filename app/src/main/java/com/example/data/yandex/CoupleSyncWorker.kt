@@ -86,7 +86,7 @@ object CoupleSyncScheduler {
 
         workManager.enqueueUniqueWork(
             ONE_TIME_PREFIX + coupleId,
-            ExistingWorkPolicy.KEEP,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             request,
         )
 

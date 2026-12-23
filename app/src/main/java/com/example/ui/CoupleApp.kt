@@ -82,6 +82,7 @@ import com.example.data.MoodType
 import com.example.data.Partner
 import com.example.ui.components.LocalPartnerAvatarKeys
 import com.example.data.SyncStatus
+import com.example.data.WishlistItemDoc
 import com.example.data.gigachat.GigaChatKeyStore
 import com.example.data.yandex.YandexSessionStore
 import com.example.ui.auth.CoupleSetupScreen
@@ -254,6 +255,7 @@ private fun CoupleReadyScaffold(
     var showAddNoteSheet by remember { mutableStateOf(false) }
     var showAddIdeaSheet by remember { mutableStateOf(false) }
     var showAddWishlistSheet by remember { mutableStateOf(false) }
+    var wishlistToEdit by remember { mutableStateOf<WishlistItemDoc?>(null) }
     var showAiIdeasSheet by remember { mutableStateOf(false) }
     var showAddGameSheet by remember { mutableStateOf(false) }
     var showAiGamesSheet by remember { mutableStateOf(false) }
@@ -489,6 +491,10 @@ private fun CoupleReadyScaffold(
                                 onSelectSubTab = viewModel::setIdeasSubTab,
                                 onSelectWishlistOwner = viewModel::setWishlistOwner,
                                 onAddWishlistClick = { showAddWishlistSheet = true },
+                                onEditWishlistItem = {
+                                    wishlistToEdit = it
+                                    showAddWishlistSheet = true
+                                },
                                 onToggleWishlistPurchased = viewModel::toggleWishlistPurchased,
                                 onDeleteWishlistItem = viewModel::deleteWishlistItem,
                                 onSelectCategory = viewModel::setIdeaFilter,
@@ -667,8 +673,27 @@ private fun CoupleReadyScaffold(
     if (showAddWishlistSheet) {
         AddWishlistItemSheet(
             defaultOwner = uiState.wishlistOwner,
-            onSave = viewModel::addWishlistItem,
-            onDismiss = { showAddWishlistSheet = false },
+            initialItem = wishlistToEdit,
+            onSave = { owner, title, notes, link, priceHint, priority, initialItem ->
+                if (initialItem == null) {
+                    viewModel.addWishlistItem(owner, title, notes, link, priceHint, priority)
+                } else {
+                    viewModel.updateWishlistItem(
+                        initialItem.copy(
+                            ownerPartner = owner.name,
+                            title = title,
+                            notes = notes,
+                            link = link,
+                            priceHint = priceHint,
+                            priority = priority.name,
+                        ),
+                    )
+                }
+            },
+            onDismiss = {
+                showAddWishlistSheet = false
+                wishlistToEdit = null
+            },
         )
     }
 

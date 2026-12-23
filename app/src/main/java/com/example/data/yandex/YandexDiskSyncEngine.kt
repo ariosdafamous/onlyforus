@@ -87,7 +87,6 @@ class YandexDiskSyncEngine(
                 val changesDir = "$root/changes"
                 val mediaDir = "$root/media"
                 val coupleFile = "$root/couple.json"
-                applyRemoteCoupleSnapshot(coupleId, initialSnapshot)
 
                 // Create only app-owned subfolders after the shared root and couple ID are verified.
                 currentStep = "ensureFolder($changesDir)"
@@ -119,6 +118,15 @@ class YandexDiskSyncEngine(
                             val currentPhotoPath = dao.getCoupleSpace(coupleId)?.homePhotoLocalPath
                             if (currentPhotoPath != op.photoLocalPath) runCatching { File(op.photoLocalPath).delete() }
                         }
+                        if (op.entityType == ENTITY_MEMORY && op.opType == "DELETE") {
+                            val deletedMemory = dao.getMemoryById(op.entityId)
+                            if (deletedMemory?.deletedAt != null) {
+                                deletedMemory.localPhotoPath?.let { path ->
+                                    runCatching { File(path).delete() }
+                                    dao.updateMemoryLocalPhoto(deletedMemory.id, null)
+                                }
+                            }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -127,9 +135,12 @@ class YandexDiskSyncEngine(
                     }
                 }
 
-                // 3. The canonical couple.json was validated and merged before any writes.
+                // Apply the canonical snapshot only after local outbox entries have been
+                // published, so a failed pending photo upload cannot discard local state.
+                currentStep = "applyRemoteCoupleSnapshot"
+                applyRemoteCoupleSnapshot(coupleId, initialSnapshot)
 
-                // 4. Pull & apply unseen append-only change files
+                // Pull & apply unseen append-only change files.
                 currentStep = "listChanges"
                 val remoteChanges = diskClient.listFiles(changesDir)
                     .filter { it.type == "file" && it.name.endsWith(".json") }
@@ -137,13 +148,12 @@ class YandexDiskSyncEngine(
 
                 currentStep = "pullChanges"
                 for (item in remoteChanges) {
-                    val eventKey = item.name.removeSuffix(".json")
-                    if (dao.isEventProcessed(eventKey)) continue
                     val raw = diskClient.downloadText(item.path) ?: continue
-                    val applied = applyChangeEvent(coupleId, raw)
-                    if (applied) {
-                        dao.markEventProcessed(ProcessedEventEntity(eventKey, System.currentTimeMillis()))
-                    }
+                    val opId = runCatching { JSONObject(raw).optString("opId") }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                    if (opId != null && dao.isEventProcessed(opId)) continue
+                    applyChangeEvent(coupleId, raw)
                 }
 
                 // 5. Refresh the metadata snapshot. Hug counts are updated atomically
@@ -392,13 +402,21 @@ class YandexDiskSyncEngine(
         val remoteUlyashaAvatarUpdatedAt = json.optLong("ulyashaAvatarUpdatedAt", 0L)
         val useRemoteUlyashaAvatar = local == null || remoteUlyashaAvatarUpdatedAt > local.ulyashaAvatarUpdatedAt
 
-        val remoteHomePhotoName = sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null })
+        val remoteHomePhotoName = if (json.isNull("homePhotoRemoteName")) {
+            null
+        } else {
+            sanitizeMediaName(json.optString("homePhotoRemoteName").ifBlank { null })
+        }
         val remoteHomePhotoUpdatedAt = json.optLong("homePhotoUpdatedAt", 0L)
-        val useRemoteHomePhoto = local == null ||
-            remoteHomePhotoUpdatedAt > local.homePhotoUpdatedAt ||
-            (local.homePhotoRemoteName.isNullOrBlank() &&
-                local.homePhotoDeletedAt == null &&
-                remoteHomePhotoName != null)
+        val remoteHomePhotoRevision = json.optLong("homePhotoRevision", 0L).coerceAtLeast(0L)
+        val remoteHomePhotoAuthorUid = json.optString("homePhotoAuthorUid")
+            .ifBlank { json.optString("ownerUid") }
+        val useRemoteHomePhoto = local == null || compareHomePhotoVersion(
+            remoteHomePhotoRevision,
+            remoteHomePhotoAuthorUid,
+            local.homePhotoRevision,
+            local.homePhotoAuthorUid.ifBlank { local.ownerUid },
+        ) > 0
 
         val merged = CoupleSpaceEntity(
             id = coupleId,
@@ -437,8 +455,10 @@ class YandexDiskSyncEngine(
                 if (remoteHomePhotoName != null && remoteHomePhotoName == local?.homePhotoRemoteName) local?.homePhotoLocalPath else null
             } else local?.homePhotoLocalPath,
             homePhotoUpdatedAt = if (useRemoteHomePhoto) {
-                maxOf(local?.homePhotoUpdatedAt ?: 0L, remoteHomePhotoUpdatedAt)
+                remoteHomePhotoUpdatedAt
             } else local?.homePhotoUpdatedAt ?: 0L,
+            homePhotoRevision = if (useRemoteHomePhoto) remoteHomePhotoRevision else local?.homePhotoRevision ?: 0L,
+            homePhotoAuthorUid = if (useRemoteHomePhoto) remoteHomePhotoAuthorUid else local?.homePhotoAuthorUid.orEmpty(),
             homePhotoDeletedAt = if (useRemoteHomePhoto) {
                 if (json.isNull("homePhotoDeletedAt")) null else json.optLong("homePhotoDeletedAt")
             } else local?.homePhotoDeletedAt,
@@ -450,25 +470,32 @@ class YandexDiskSyncEngine(
     }
 
     private suspend fun applyChangeEvent(coupleId: String, rawJson: String): Boolean {
-        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return true
-        val opId = json.optString("opId")
-        if (opId.isNotBlank() && dao.isEventProcessed(opId)) return true
+        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
+        val opId = json.optString("opId").takeIf { it.isNotBlank() } ?: return false
+        if (dao.isEventProcessed(opId)) return true
         val entityType = json.optString("entityType")
-        val data = json.optJSONObject("data") ?: return true
+        val data = json.optJSONObject("data") ?: return false
 
-        when (entityType) {
-            ENTITY_COUPLE -> mergeCoupleEvent(coupleId, data)
+        // Keep malformed or newer unsupported events unprocessed so a later app version
+        // or a repaired remote file can apply them instead of silently losing the change.
+        if (entityType !in SUPPORTED_ENTITY_TYPES) return false
+        if (entityType != ENTITY_COUPLE && entityType != ENTITY_HUG && data.optString("id").isBlank()) {
+            return false
+        }
+
+        val applied = when (entityType) {
+            ENTITY_COUPLE -> { mergeCoupleEvent(coupleId, data); true }
             ENTITY_HUG -> mergeHugEvent(coupleId, opId, data)
-            ENTITY_NOTE -> mergeNoteEvent(coupleId, data)
-            ENTITY_IDEA -> mergeIdeaEvent(coupleId, data)
-            ENTITY_DATE -> mergeSpecialDateEvent(coupleId, data)
-            ENTITY_MEMORY -> mergeMemoryEvent(coupleId, data)
-            ENTITY_WISHLIST -> mergeWishlistEvent(coupleId, data)
-            ENTITY_GAME -> mergeGameEvent(coupleId, data)
+            ENTITY_NOTE -> { mergeNoteEvent(coupleId, data); true }
+            ENTITY_IDEA -> { mergeIdeaEvent(coupleId, data); true }
+            ENTITY_DATE -> { mergeSpecialDateEvent(coupleId, data); true }
+            ENTITY_MEMORY -> { mergeMemoryEvent(coupleId, data); true }
+            ENTITY_WISHLIST -> { mergeWishlistEvent(coupleId, data); true }
+            ENTITY_GAME -> { mergeGameEvent(coupleId, data); true }
+            else -> false
         }
-        if (opId.isNotBlank()) {
-            dao.markEventProcessed(ProcessedEventEntity(opId, System.currentTimeMillis()))
-        }
+        if (!applied) return false
+        dao.markEventProcessed(ProcessedEventEntity(opId, System.currentTimeMillis()))
         return true
     }
 
@@ -479,22 +506,25 @@ class YandexDiskSyncEngine(
         )
     }
 
-    private suspend fun mergeHugEvent(coupleId: String, opId: String, data: JSONObject) {
+    private suspend fun mergeHugEvent(coupleId: String, opId: String, data: JSONObject): Boolean {
         val hugKey = if (opId.startsWith("hug_")) opId else "hug_$opId"
-        if (dao.isEventProcessed(hugKey)) return
-        val local = dao.getCoupleSpace(coupleId) ?: return
+        if (dao.isEventProcessed(hugKey)) return true
+        val local = dao.getCoupleSpace(coupleId) ?: return false
         val sentAt = data.optLong("lastHugAt", 0L)
         val sender = data.optString("sender").ifBlank { local.lastHugBy }
-        val isNewer = sentAt >= local.lastHugAt
+        // The couple snapshot may already contain this hug's aggregate count. Only
+        // increment when the event is newer than the snapshot/local hug watermark.
+        val isNewHug = sentAt > local.lastHugAt
         dao.applyRemoteHug(
             local.copy(
-                hugCount = local.hugCount + 1L,
-                lastHugBy = if (isNewer) sender else local.lastHugBy,
+                hugCount = if (isNewHug) local.hugCount + 1L else local.hugCount,
+                lastHugBy = if (isNewHug) sender else local.lastHugBy,
                 lastHugAt = maxOf(local.lastHugAt, sentAt),
                 updatedAt = maxOf(local.updatedAt, sentAt),
             ),
             ProcessedEventEntity(hugKey, System.currentTimeMillis()),
         )
+        return true
     }
 
     private suspend fun mergeNoteEvent(coupleId: String, data: JSONObject) {
@@ -591,6 +621,7 @@ class YandexDiskSyncEngine(
         if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
             return
         }
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
         dao.upsertMemory(
             MemoryEntity(
                 id = id,
@@ -602,13 +633,16 @@ class YandexDiskSyncEngine(
                 story = data.optString("story"),
                 epochDay = data.optLong("epochDay", 0L),
                 photoRemoteName = sanitizeMediaName(data.optString("photoRemoteName").ifBlank { null }),
-                localPhotoPath = local?.localPhotoPath,
+                localPhotoPath = if (remoteDeletedAt == null) local?.localPhotoPath else null,
                 revision = remoteRevision,
                 createdAt = data.optLong("createdAt", remoteUpdatedAt),
                 updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
+                deletedAt = remoteDeletedAt,
             ),
         )
+        if (remoteDeletedAt != null) {
+            local?.localPhotoPath?.let { path -> runCatching { File(path).delete() } }
+        }
     }
 
     private suspend fun mergeWishlistEvent(coupleId: String, data: JSONObject) {
@@ -617,28 +651,27 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
+        val remote = WishlistItemEntity(
+            id = id,
+            coupleId = coupleId,
+            authorUid = remoteAuthor,
+            ownerPartner = data.optString("ownerPartner"),
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"),
+            notes = data.optString("notes"),
+            link = data.optString("link"),
+            priceHint = data.optString("priceHint"),
+            priority = data.optString("priority"),
+            purchased = data.optBoolean("purchased", false),
+            revision = remoteRevision,
+            createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt,
+            deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
+        )
+        if (local != null && !wishlistRemoteWins(local, remote)) {
             return
         }
-        dao.upsertWishlistItem(
-            WishlistItemEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                ownerPartner = data.optString("ownerPartner"),
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                notes = data.optString("notes"),
-                link = data.optString("link"),
-                priceHint = data.optString("priceHint"),
-                priority = data.optString("priority"),
-                purchased = data.optBoolean("purchased", false),
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
-            ),
-        )
+        dao.upsertWishlistItem(remote)
     }
 
     private suspend fun mergeGameEvent(coupleId: String, data: JSONObject) {
@@ -686,6 +719,40 @@ class YandexDiskSyncEngine(
         return remoteAuthor >= localAuthor
     }
 
+    private fun wishlistRemoteWins(
+        local: WishlistItemEntity,
+        remote: WishlistItemEntity,
+    ): Boolean {
+        if ((remote.deletedAt != null) != (local.deletedAt != null)) return remote.deletedAt != null
+        if (remote.revision != local.revision) return remote.revision > local.revision
+        if (remote.authorUid != local.authorUid) return remote.authorUid > local.authorUid
+        if (remote.updatedAt != local.updatedAt) return remote.updatedAt > local.updatedAt
+        return wishlistTieBreakKey(remote) > wishlistTieBreakKey(local)
+    }
+
+    private fun wishlistTieBreakKey(item: WishlistItemEntity): String =
+        listOf(
+            item.ownerPartner,
+            item.memberUidsCsv.split(',').filter { it.isNotBlank() }.sorted().joinToString(","),
+            item.title,
+            item.notes,
+            item.link,
+            item.priceHint,
+            item.priority,
+            item.purchased.toString(),
+            item.deletedAt?.toString().orEmpty(),
+        ).joinToString("\u0000")
+
+    private fun compareHomePhotoVersion(
+        firstRevision: Long,
+        firstAuthorUid: String,
+        secondRevision: Long,
+        secondAuthorUid: String,
+    ): Int {
+        val revisionOrder = firstRevision.compareTo(secondRevision)
+        return if (revisionOrder != 0) revisionOrder else firstAuthorUid.compareTo(secondAuthorUid)
+    }
+
     private fun sanitizeMediaName(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val name = raw.substringAfterLast('/').substringAfterLast('\\').trim()
@@ -721,6 +788,16 @@ class YandexDiskSyncEngine(
         const val ENTITY_MEMORY = "MEMORY"
         const val ENTITY_WISHLIST = "WISHLIST"
         const val ENTITY_GAME = "GAME"
+        private val SUPPORTED_ENTITY_TYPES = setOf(
+            ENTITY_COUPLE,
+            ENTITY_HUG,
+            ENTITY_NOTE,
+            ENTITY_IDEA,
+            ENTITY_DATE,
+            ENTITY_MEMORY,
+            ENTITY_WISHLIST,
+            ENTITY_GAME,
+        )
 
         fun serializeCoupleSnapshot(entity: CoupleSpaceEntity): String = JSONObject().apply {
             put("id", entity.id)
@@ -749,6 +826,8 @@ class YandexDiskSyncEngine(
             if (entity.homePhotoRemoteName == null) put("homePhotoRemoteName", JSONObject.NULL)
             else put("homePhotoRemoteName", entity.homePhotoRemoteName)
             put("homePhotoUpdatedAt", entity.homePhotoUpdatedAt)
+            put("homePhotoRevision", entity.homePhotoRevision)
+            put("homePhotoAuthorUid", entity.homePhotoAuthorUid)
             if (entity.homePhotoDeletedAt == null) put("homePhotoDeletedAt", JSONObject.NULL)
             else put("homePhotoDeletedAt", entity.homePhotoDeletedAt)
             put("revision", entity.revision)

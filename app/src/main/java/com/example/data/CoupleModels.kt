@@ -35,6 +35,8 @@ data class CoupleSpaceDoc(
     val ulyashaAvatarUpdatedAt: Long = 0L,
     val homePhotoRemoteName: String? = null,
     val homePhotoUpdatedAt: Long = 0L,
+    val homePhotoRevision: Long = 0L,
+    val homePhotoAuthorUid: String = "",
     val homePhotoDeletedAt: Long? = null,
     val homePhotoLocalPath: String? = null,
     val revision: Long = 0L,

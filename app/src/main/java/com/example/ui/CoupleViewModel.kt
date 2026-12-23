@@ -204,7 +204,7 @@ class CoupleViewModel(
             networkAvailable.value = hasInternet
             if (hasInternet) {
                 viewModelScope.launch {
-                    currentReady?.coupleId?.takeIf { it.isNotBlank() }?.let(::triggerBackgroundSync)
+                    currentReady?.coupleId?.takeIf { it.isNotBlank() }?.let { coupleId -> triggerBackgroundSync(coupleId) }
                 }
             }
         }
@@ -222,7 +222,11 @@ class CoupleViewModel(
         if (foregroundSyncJob?.isActive == true) return
         foregroundSyncJob = viewModelScope.launch {
             while (isActive) {
-                currentReady?.coupleId?.takeIf { it.isNotBlank() }?.let(::triggerBackgroundSync)
+                currentReady?.coupleId?.takeIf { it.isNotBlank() }?.let { coupleId ->
+                    // The app is already alive: sync directly without appending another
+                    // durable WorkManager request every minute.
+                    triggerBackgroundSync(coupleId, enqueueDurable = false)
+                }
                 delay(60_000L)
             }
         }
@@ -372,9 +376,9 @@ class CoupleViewModel(
 
     // --- Sync ---
 
-    private fun triggerBackgroundSync(coupleId: String) {
+    private fun triggerBackgroundSync(coupleId: String, enqueueDurable: Boolean = true) {
         // Durable request: WorkManager waits for connectivity and retries after transient failures.
-        repository.enqueueBackgroundSync(coupleId)
+        if (enqueueDurable) repository.enqueueBackgroundSync(coupleId)
         syncRequestVersion += 1L
         if (syncJob?.isActive == true) return
 
@@ -785,6 +789,18 @@ class CoupleViewModel(
                     triggerBackgroundSync(ready.coupleId)
                 }
                 .onFailure { _toastEvents.tryEmit("Не удалось добавить желание") }
+        }
+    }
+
+    fun updateWishlistItem(item: WishlistItemDoc) {
+        val ready = currentReady ?: return
+        viewModelScope.launch {
+            repository.updateWishlistItem(ready.coupleId, item)
+                .onSuccess {
+                    _toastEvents.tryEmit("Желание обновлено")
+                    triggerBackgroundSync(ready.coupleId)
+                }
+                .onFailure { _toastEvents.tryEmit("Не удалось обновить желание") }
         }
     }
 
