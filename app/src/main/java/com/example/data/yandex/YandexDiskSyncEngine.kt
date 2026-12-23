@@ -479,8 +479,14 @@ class YandexDiskSyncEngine(
         // already recorded newer CRDT hugs that the old client cannot see.
         val remoteLegacyHugs = if (json.has("legacyHugCount")) {
             json.optLong("legacyHugCount", 0L).coerceAtLeast(0L)
+        } else if (HugCounterState.total(local?.hugCountersJson ?: "{}") > 0L) {
+            // Once this install has CRDT hugs, an old client may have rewritten
+            // hugCount after replaying some of those events. That aggregate is
+            // ambiguous; keep the known legacy baseline and reconcile old events
+            // from the append-only journal below instead of double-counting CRDT hugs.
+            localLegacyHugs
         } else {
-            json.optLong("hugCount", 0L).coerceAtLeast(0L)
+            (json.optLong("hugCount", 0L) - HugCounterState.total(mergedHugCounters)).coerceAtLeast(0L)
         }
         val mergedLegacyHugs = maxOf(localLegacyHugs, remoteLegacyHugs)
 
