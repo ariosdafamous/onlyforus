@@ -35,7 +35,13 @@ class YandexSessionStore(context: Context) : YandexSessionRepository {
             .putString(KEY_USER_ID, session.userId)
             .putString(KEY_LOGIN, session.login)
             .putString(KEY_DISPLAY_NAME, session.displayName)
-            .apply()
+            // Persist rotated refresh tokens before reporting a successful refresh.
+            // apply() is asynchronous and could leave the previous token on disk if
+            // Android terminates the process immediately after this call.
+            .commit()
+            .also { saved ->
+                check(saved) { "Не удалось сохранить обновлённую сессию Яндекса." }
+            }
     }
 
     override fun getSession(): YandexSession? {
