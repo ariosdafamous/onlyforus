@@ -124,6 +124,23 @@ interface OnlyForUsDao {
     @Query("SELECT COUNT(*) FROM games WHERE coupleId = :coupleId")
     suspend fun countAllGames(coupleId: String): Int
 
+    // Full source rows for a future, transactional couple-space migration.
+    // These reads intentionally include soft-deleted rows so tombstones survive transfer.
+    @Query("SELECT * FROM love_notes WHERE coupleId = :coupleId")
+    suspend fun getAllNotesForMigration(coupleId: String): List<LoveNoteEntity>
+
+    @Query("SELECT * FROM date_ideas WHERE coupleId = :coupleId")
+    suspend fun getAllIdeasForMigration(coupleId: String): List<DateIdeaEntity>
+
+    @Query("SELECT * FROM special_dates WHERE coupleId = :coupleId")
+    suspend fun getAllSpecialDatesForMigration(coupleId: String): List<SpecialDateEntity>
+
+    @Query("SELECT * FROM wishlist_items WHERE coupleId = :coupleId")
+    suspend fun getAllWishlistItemsForMigration(coupleId: String): List<WishlistItemEntity>
+
+    @Query("SELECT * FROM games WHERE coupleId = :coupleId")
+    suspend fun getAllGamesForMigration(coupleId: String): List<GameEntity>
+
     // --- Sync Queue ---
     @Query("SELECT * FROM pending_sync_ops WHERE coupleId = :coupleId ORDER BY createdAt ASC")
     suspend fun getPendingOps(coupleId: String): List<PendingSyncOpEntity>
