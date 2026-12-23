@@ -11,19 +11,20 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
+import org.json.JSONArray
 import org.json.JSONObject
 
-data class GithubRelease(
+data class GithubPreRelease(
     val versionName: String,
     val downloadUrl: String,
-    val releaseUrl: String,
+    val preReleaseUrl: String,
     val notes: String,
 )
 
 object GithubUpdateManager {
-    private const val RELEASE_API = "https://api.github.com/repos/ariosdafamous/onlyforus/releases/latest"
+    private const val PRE_RELEASES_API = "https://api.github.com/repos/ariosdafamous/onlyforus/releases?per_page=100"
     private const val FALLBACK_NOTES =
-        "В этой версии подготовлены исправления и улучшения. Подробности доступны на странице релиза."
+        "В этой версии подготовлены исправления и улучшения. Подробности доступны на странице предварительной версии."
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -31,9 +32,9 @@ object GithubUpdateManager {
         .callTimeout(90, TimeUnit.SECONDS)
         .build()
 
-    fun checkForUpdate(): GithubRelease? {
+    fun checkForUpdate(): GithubPreRelease? {
         val request = Request.Builder()
-            .url(RELEASE_API)
+            .url(PRE_RELEASES_API)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "OnlyForUs-Android")
@@ -41,11 +42,25 @@ object GithubUpdateManager {
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("GitHub вернул HTTP ${response.code}")
-            val json = JSONObject(response.body?.string() ?: error("Пустой ответ GitHub"))
-            val tag = json.optString("tag_name").removePrefix("v")
-            if (tag.isBlank() || compareVersions(tag, BuildConfig.VERSION_NAME) <= 0) return null
+            val releases = JSONArray(response.body?.string() ?: error("Пустой ответ GitHub"))
+            var selectedPreRelease: JSONObject? = null
+            var selectedTag: String? = null
+            for (index in 0 until releases.length()) {
+                val candidate = releases.getJSONObject(index)
+                if (!candidate.optBoolean("prerelease", false)) continue
+                val candidateTag = candidate.optString("tag_name").removePrefix("v")
+                if (candidateTag.isBlank()) continue
+                if (selectedTag == null || compareVersions(candidateTag, selectedTag) > 0) {
+                    selectedPreRelease = candidate
+                    selectedTag = candidateTag
+                }
+            }
 
-            val assets = json.optJSONArray("assets") ?: error("В релизе нет APK")
+            val json = selectedPreRelease ?: return null
+            val tag = selectedTag ?: return null
+            if (compareVersions(tag, BuildConfig.VERSION_NAME) <= 0) return null
+
+            val assets = json.optJSONArray("assets") ?: error("В предварительной версии нет APK")
             var downloadUrl: String? = null
             for (index in 0 until assets.length()) {
                 val asset = assets.getJSONObject(index)
@@ -55,28 +70,28 @@ object GithubUpdateManager {
                 }
             }
 
-            val releaseUrl = json.optString("html_url")
-            val releaseBody = json.optString("body").trim().take(1200)
-            val notes = releaseBody.takeIf { body ->
+            val preReleaseUrl = json.optString("html_url")
+            val preReleaseBody = json.optString("body").trim().take(1200)
+            val notes = preReleaseBody.takeIf { body ->
                 body.isNotBlank() && body.any { it in '\u0400'..'\u04FF' }
             } ?: FALLBACK_NOTES
 
-            return GithubRelease(
+            return GithubPreRelease(
                 versionName = tag,
-                downloadUrl = downloadUrl ?: error("В релизе нет файла OnlyForUs-$tag.apk"),
-                releaseUrl = releaseUrl,
+                downloadUrl = downloadUrl ?: error("В предварительной версии нет файла OnlyForUs-$tag.apk"),
+                preReleaseUrl = preReleaseUrl,
                 notes = notes,
             )
         }
     }
 
-    fun downloadAndInstall(context: Context, release: GithubRelease): Boolean {
+    fun downloadAndInstall(context: Context, preRelease: GithubPreRelease): Boolean {
         val request = Request.Builder()
-            .url(release.downloadUrl)
+            .url(preRelease.downloadUrl)
             .header("User-Agent", "OnlyForUs-Android")
             .build()
         val directory = File(context.cacheDir, "updates").apply { mkdirs() }
-        val apk = File(directory, "OnlyForUs-${release.versionName}.apk")
+        val apk = File(directory, "OnlyForUs-${preRelease.versionName}.apk")
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Не удалось скачать APK: HTTP ${response.code}")
             val body = response.body ?: error("GitHub вернул пустой APK")

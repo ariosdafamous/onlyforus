@@ -8,7 +8,7 @@ on:
   push:
     branches:
       - main
-      - release/**
+      - pre-release/**
 
 permissions:
   contents: read
@@ -63,7 +63,7 @@ jobs:
             ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
           fi
 
-      - name: Decode release keystore
+      - name: Decode APK signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -144,7 +144,7 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest lintDebug --no-configuration-cache
 
-      - name: Build signed release APK
+      - name: Build signed APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/onlyforus-release.jks
           STORE_PASSWORD: ${{ env.CLEAN_STORE_PASS }}
@@ -163,7 +163,7 @@ jobs:
           echo "Expected SHA-256: $EXPECTED"
           echo "Actual   SHA-256: $ACTUAL"
           if [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "ERROR: APK SHA-256 does not match expected release certificate!"
+            echo "ERROR: APK SHA-256 does not match expected signing certificate!"
             exit 1
           fi
 
@@ -171,16 +171,16 @@ jobs:
         if: always()
         run: rm -f "$GITHUB_WORKSPACE/onlyforus-release.jks"
 
-      - name: Upload Release APK
+      - name: Upload Pre-release APK
         uses: actions/upload-artifact@v4
         with:
-          name: OnlyForUs-Release-APK
+          name: OnlyForUs-Pre-release-APK
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 14
 
   publish:
-    name: Publish GitHub Release
+    name: Publish GitHub Pre-release
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -193,10 +193,10 @@ jobs:
       - name: Download signed APK artifact
         uses: actions/download-artifact@v4
         with:
-          name: OnlyForUs-Release-APK
+          name: OnlyForUs-Pre-release-APK
           path: dist
 
-      - name: Read Russian release notes
+      - name: Read Russian pre-release notes
         env:
           APP_VERSION: ${{ needs.build.outputs.version_name }}
         run: |
@@ -209,19 +209,21 @@ jobs:
               found { print }
               END { if (!found) exit 2 }
             ' CHANGELOG.md
-          } > dist/release-notes.md
+          } > dist/pre-release-notes.md
 
       - name: Rename APK for updater
         env:
           APP_VERSION: ${{ needs.build.outputs.version_name }}
         run: mv dist/app-release.apk "dist/OnlyForUs-${APP_VERSION}.apk"
 
-      - name: Publish versioned release
+      - name: Publish versioned pre-release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.build.outputs.version_name }}
-          name: OnlyForUs ${{ needs.build.outputs.version_name }}
+          name: OnlyForUs ${{ needs.build.outputs.version_name }} (Pre-release)
           target_commitish: main
           generate_release_notes: false
-          body_path: dist/release-notes.md
+          body_path: dist/pre-release-notes.md
+          prerelease: true
+          make_latest: false
           files: dist/OnlyForUs-${{ needs.build.outputs.version_name }}.apk
