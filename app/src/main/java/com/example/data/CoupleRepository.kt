@@ -376,26 +376,34 @@ class CoupleRepository(
     }
 
     suspend fun setHomePhoto(coupleId: String, photoUri: Uri?): Result<Unit> = try {
-        val current = requireCoupleMember(coupleId)
         val now = System.currentTimeMillis()
         val remoteName = if (photoUri != null) "home_${UUID.randomUUID()}.img" else null
         val localPath = if (photoUri != null && remoteName != null) {
             persistHomePhotoLocally(photoUri, remoteName)
                 ?: return Result.failure(IllegalStateException("Не удалось прочитать выбранное изображение"))
         } else null
-        val updated = current.copy(
-            homePhotoRemoteName = remoteName,
-            homePhotoLocalPath = localPath,
-            homePhotoUpdatedAt = now,
-            homePhotoRevision = current.homePhotoRevision + 1L,
-            homePhotoAuthorUid = currentUserId,
-            homePhotoDeletedAt = if (photoUri == null) now else null,
-            revision = current.revision + 1L,
-            updatedAt = now,
-        )
-        database.withTransaction {
-            dao.upsertCoupleSpace(updated)
-            enqueueCoupleEvent(coupleId, updated, localPath, remoteName)
+        try {
+            database.withTransaction {
+                // Read the latest row inside the transaction. Two photo picks can overlap
+                // while their files are copied; reading before the transaction can assign
+                // both changes the same revision and make the devices diverge.
+                val current = requireCoupleMember(coupleId)
+                val updated = current.copy(
+                    homePhotoRemoteName = remoteName,
+                    homePhotoLocalPath = localPath,
+                    homePhotoUpdatedAt = now,
+                    homePhotoRevision = current.homePhotoRevision + 1L,
+                    homePhotoAuthorUid = currentUserId,
+                    homePhotoDeletedAt = if (photoUri == null) now else null,
+                    revision = current.revision + 1L,
+                    updatedAt = now,
+                )
+                dao.upsertCoupleSpace(updated)
+                enqueueCoupleEvent(coupleId, updated, localPath, remoteName)
+            }
+        } catch (error: Throwable) {
+            localPath?.let { File(it).delete() }
+            throw error
         }
         enqueueBackgroundSync(coupleId)
         Result.success(Unit)
