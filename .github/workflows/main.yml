@@ -8,7 +8,7 @@ on:
   push:
     branches:
       - main
-      - pre-pre-release/**
+      - pre-release/**
 
 permissions:
   contents: read
@@ -227,5 +227,3 @@ jobs:
           prerelease: true
           make_latest: false
           files: dist/OnlyForUs-${{ needs.build.outputs.version_name }}.apk
-          prerelease: true
-          make_latest: false
