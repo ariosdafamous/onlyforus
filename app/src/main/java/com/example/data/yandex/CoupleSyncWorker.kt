@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.data.CoupleRepository
+import com.example.data.SyncApiException
 import com.example.data.local.OnlyForUsDatabase
 import kotlinx.coroutines.delay
 import java.util.concurrent.TimeUnit
@@ -30,7 +31,8 @@ class CoupleSyncWorker(
         val coupleId = inputData.getString(KEY_COUPLE_ID)?.takeIf { it.isNotBlank() }
             ?: return Result.failure()
         val sessionStore = YandexSessionStore(applicationContext)
-        val session = sessionStore.getSession() ?: return Result.retry()
+        val session = sessionStore.getSession()
+            ?: return Result.failure(workDataOf(KEY_ERROR to "Сессия Яндекса недоступна. Требуется повторный вход."))
         val dao = OnlyForUsDatabase.getInstance(applicationContext).dao()
         val repository = CoupleRepository(
             appContext = applicationContext,
@@ -42,7 +44,13 @@ class CoupleSyncWorker(
         // Drain writes that arrived while a previous sync was already running.
         repeat(MAX_DRAIN_PASSES) {
             val result = repository.syncNow(coupleId)
-            if (result.isFailure) return Result.retry()
+            if (result.isFailure) {
+                val error = result.exceptionOrNull()
+                if (error is SyncApiException && error.httpCode in setOf(401, 403)) {
+                    return Result.failure(workDataOf(KEY_ERROR to (error.message ?: "Требуется повторная авторизация Яндекса.")))
+                }
+                return Result.retry()
+            }
             if (dao.getPendingOpsCount(coupleId) == 0) {
                 // Give a concurrent UI edit a chance to enter the durable outbox
                 // before declaring this work item fully drained.
@@ -55,6 +63,7 @@ class CoupleSyncWorker(
 
     companion object {
         const val KEY_COUPLE_ID = "couple_id"
+        const val KEY_ERROR = "sync_error"
         private const val MAX_DRAIN_PASSES = 5
     }
 }

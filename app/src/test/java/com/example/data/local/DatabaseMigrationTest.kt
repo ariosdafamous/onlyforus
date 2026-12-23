@@ -20,10 +20,10 @@ import org.robolectric.annotation.Config
 class DatabaseMigrationTest {
 
     @Test
-    fun upgradesVersionsOneThroughFiveWithoutLosingLocalData() = runBlocking {
+    fun upgradesVersionsOneThroughSixWithoutLosingLocalData() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
-        for (oldVersion in 1..5) {
+        for (oldVersion in 1..6) {
             val databaseName = "migration-v$oldVersion.db"
             context.deleteDatabase(databaseName)
             try {
@@ -41,6 +41,7 @@ class DatabaseMigrationTest {
                         OnlyForUsDatabase.MIGRATION_3_4,
                         OnlyForUsDatabase.MIGRATION_4_5,
                         OnlyForUsDatabase.MIGRATION_5_6,
+                        OnlyForUsDatabase.MIGRATION_6_7,
                     )
                     .allowMainThreadQueries()
                     .build()
@@ -51,6 +52,8 @@ class DatabaseMigrationTest {
                     assertNotNull("couple_spaces row lost upgrading v$oldVersion", space)
                     assertEquals("owner-1", space!!.ownerUid)
                     assertEquals(7L, space.hugCount)
+                    assertEquals(7L, space.legacyHugCount)
+                    assertEquals("{}", space.hugCountersJson)
                     assertEquals(
                         if (oldVersion == 1) 0L else 41L,
                         space.helpPingAt,
@@ -130,6 +133,7 @@ class DatabaseMigrationTest {
                     homePhotoRemoteName = "home-photo.jpg",
                     homePhotoLocalPath = "/tmp/home-photo.jpg",
                     homePhotoUpdatedAt = 44L,
+                    homePhotoAuthorUid = "owner-1",
                     homePhotoDeletedAt = null,
                     revision = 8L,
                     createdAt = now - 100L,
@@ -246,6 +250,13 @@ class DatabaseMigrationTest {
                     "homePhotoRemoteName", "homePhotoLocalPath",
                     "homePhotoUpdatedAt", "homePhotoDeletedAt",
                 )
+            }
+            if (version >= 6) {
+                columns += listOf(
+                    "`homePhotoRevision` INTEGER NOT NULL DEFAULT 0",
+                    "`homePhotoAuthorUid` TEXT NOT NULL DEFAULT ''",
+                )
+                copiedColumns += listOf("homePhotoRevision", "homePhotoAuthorUid")
             }
 
             columns += listOf(

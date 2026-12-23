@@ -49,6 +49,41 @@ import java.io.File
 class YandexDiskSyncEngineTest {
 
     @Test
+    fun legacyCoupleSnapshotDoesNotDoubleCountKnownPerPartnerHugs() = runBlocking {
+        withFixture { context, dao, sessionStore ->
+            val counters = com.example.data.HugCounterState.increment(
+                "{}",
+                Partner.LYOVA,
+                "device-a",
+            )
+            dao.upsertCoupleSpace(
+                couple().copy(
+                    hugCountersJson = counters,
+                    hugCount = 1L,
+                    legacyHugCount = 0L,
+                ),
+            )
+            // Exercise the public sync flow with a snapshot written by an older client.
+            // The aggregate includes the known CRDT hug plus two historical hugs.
+            val oldSnapshot = JSONObject()
+                .put("id", COUPLE_ID)
+                .put("hugCount", 3L)
+                .toString()
+            sessionStore.setSharedFolderPath(SHARED_ROOT)
+            val remote = SharedFakeDiskApi(
+                initialFiles = mapOf("$SHARED_ROOT/couple.json" to oldSnapshot.toByteArray()),
+            )
+            val syncResult = engine(context, dao, sessionStore, remote).syncCoupleSpace(COUPLE_ID)
+            assertTrue("legacy snapshot sync failed: ${syncResult.exceptionOrNull()?.message}", syncResult.isSuccess)
+
+            val merged = dao.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(2L, merged.legacyHugCount)
+            assertEquals(1L, com.example.data.HugCounterState.count(merged.hugCountersJson, Partner.LYOVA))
+            assertEquals(3L, merged.hugCount)
+        }
+    }
+
+    @Test
     fun findSharedFolderPath_discoversRootFolderUsingCoupleId() = runBlocking {
         withFixture { context, dao, sessionStore ->
             sessionStore.setSharedFolderPath("disk:/missing")
@@ -99,6 +134,58 @@ class YandexDiskSyncEngineTest {
             assertTrue(photo.isFile)
             assertEquals(4L, photo.length())
             assertFalse(dao.isEventProcessed(operation.opId))
+        }
+    }
+
+    @Test
+    fun failedPendingPhotoDoesNotBlockOtherUploadsOrPullingPartnerChanges() = runBlocking {
+        withTwoRepositories { context, _, _, repositoryA, _, daoA, _, remote ->
+            val missingPhoto = File(context.cacheDir, "missing-outbox-photo.jpg")
+            daoA.enqueueOp(
+                PendingSyncOpEntity(
+                    opId = "pending-missing-photo",
+                    coupleId = COUPLE_ID,
+                    entityType = "MEMORY",
+                    entityId = "memory-with-missing-photo",
+                    opType = "CREATE",
+                    payloadJson = """{"opId":"pending-missing-photo","entityType":"MEMORY","data":{"id":"memory-with-missing-photo"}}""",
+                    photoLocalPath = missingPhoto.absolutePath,
+                    photoRemoteName = "mem_missing.jpg",
+                    createdAt = 10L,
+                ),
+            )
+            daoA.enqueueOp(
+                PendingSyncOpEntity(
+                    opId = "pending-valid-note",
+                    coupleId = COUPLE_ID,
+                    entityType = "NOTE",
+                    entityId = "note-valid",
+                    opType = "CREATE",
+                    payloadJson = """{"opId":"pending-valid-note","entityType":"NOTE","data":{"id":"note-valid"}}""",
+                    createdAt = 20L,
+                ),
+            )
+            val incoming = wishlistItem(
+                id = "partner-change-during-outbox-error",
+                authorUid = OWNER_B,
+                title = "Изменение партнёра",
+                revision = 1L,
+                updatedAt = 500L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/partner-incoming.json",
+                wishlistEvent(incoming.toDoc(), "partner-incoming").toByteArray(),
+            )
+
+            val result = repositoryA.syncNow(COUPLE_ID)
+
+            assertTrue(result.isFailure)
+            val remaining = daoA.getPendingOps(COUPLE_ID)
+            assertEquals(listOf("pending-missing-photo"), remaining.map { it.opId })
+            assertTrue(daoA.isEventProcessed("pending-valid-note"))
+            assertTrue(remote.fileCount("$SHARED_ROOT/changes") >= 2)
+            assertEquals("Изменение партнёра", daoA.getWishlistItemById(incoming.id)?.title)
+            assertFalse(missingPhoto.exists())
         }
     }
 
@@ -197,10 +284,475 @@ class YandexDiskSyncEngineTest {
             assertSyncSuccess("A publishes hug event", repositoryA.syncNow(COUPLE_ID))
             assertSyncSuccess("B receives hug event", repositoryB.syncNow(COUPLE_ID))
             assertEquals(1L, daoB.getCoupleSpace(COUPLE_ID)?.hugCount)
+            assertEquals(1L, com.example.data.HugCounterState.count(
+                daoB.getCoupleSpace(COUPLE_ID)?.hugCountersJson ?: "{}",
+                Partner.LYOVA,
+            ))
+            assertEquals(0L, com.example.data.HugCounterState.count(
+                daoB.getCoupleSpace(COUPLE_ID)?.hugCountersJson ?: "{}",
+                Partner.ULYASHA,
+            ))
             assertEquals(Partner.LYOVA.name, daoB.getCoupleSpace(COUPLE_ID)?.lastHugBy)
 
             assertSyncSuccess("B replays hug without double counting", repositoryB.syncNow(COUPLE_ID))
             assertEquals(1L, daoB.getCoupleSpace(COUPLE_ID)?.hugCount)
+
+            assertSyncSuccess("B sends hug back", repositoryB.sendHug(COUPLE_ID, Partner.ULYASHA))
+            assertSyncSuccess("B publishes own hug", repositoryB.syncNow(COUPLE_ID))
+            assertSyncSuccess("A receives hug back", repositoryA.syncNow(COUPLE_ID))
+            val finalState = daoB.getCoupleSpace(COUPLE_ID)
+            assertEquals(1L, com.example.data.HugCounterState.count(finalState?.hugCountersJson ?: "{}", Partner.LYOVA))
+            assertEquals(1L, com.example.data.HugCounterState.count(finalState?.hugCountersJson ?: "{}", Partner.ULYASHA))
+            assertEquals(2L, finalState?.hugCount)
+            assertSyncSuccess("A replays both counters without duplication", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(2L, daoB.getCoupleSpace(COUPLE_ID)?.hugCount)
+        }
+    }
+
+    @Test
+    fun legacyHugEventWithOlderTimestampIsCountedOnce() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val snapshot = couple().copy(
+                hugCount = 2L,
+                legacyHugCount = 2L,
+                lastHugAt = 500L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/couple.json",
+                YandexDiskSyncEngine.serializeCoupleSnapshot(snapshot).toByteArray(),
+            )
+            // Two older events are already represented by the snapshot. The third
+            // event has a skewed timestamp but is present in the append-only journal.
+            listOf("hug_legacy-old-1", "hug_legacy-old-2", "hug_legacy-clock-skew").forEachIndexed { index, opId ->
+                val event = JSONObject()
+                    .put("opId", opId)
+                    .put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
+                    .put(
+                        "data",
+                        JSONObject()
+                            .put("sender", Partner.ULYASHA.name)
+                            .put("lastHugAt", if (index == 2) 400L else 450L + index),
+                    )
+                remote.replaceFile(
+                    "$SHARED_ROOT/changes/$opId.json",
+                    event.toString().toByteArray(),
+                )
+            }
+
+            assertSyncSuccess("legacy event with older timestamp is still counted", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.legacyHugCount)
+            assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.hugCount)
+            assertTrue(daoA.isEventProcessed("hug_legacy-clock-skew"))
+
+            assertSyncSuccess("replayed legacy event is not counted twice", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.legacyHugCount)
+            assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.hugCount)
+        }
+    }
+
+    @Test
+    fun oldClientSnapshotKeepsLegacyHugsSeparateFromLocalNewHugs() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val localCounters = com.example.data.HugCounterState.increment(
+                "{}",
+                Partner.LYOVA,
+                "new-client-device",
+            )
+            daoA.upsertCoupleSpace(
+                couple().copy(
+                    hugCountersJson = localCounters,
+                    legacyHugCount = 0L,
+                    hugCount = 1L,
+                ),
+            )
+            // A 1.0.8 client cannot see the new CRDT hug. Its aggregate of five
+            // therefore represents five legacy hugs, not four.
+            val oldSnapshot = JSONObject()
+                .put("id", COUPLE_ID)
+                .put("hugCount", 5L)
+                .toString()
+            remote.replaceFile("$SHARED_ROOT/couple.json", oldSnapshot.toByteArray())
+            repeat(5) { index ->
+                val opId = "hug_old-client-baseline-$index"
+                val event = JSONObject()
+                    .put("opId", opId)
+                    .put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
+                    .put(
+                        "data",
+                        JSONObject()
+                            .put("sender", Partner.ULYASHA.name)
+                            .put("lastHugAt", 100L + index),
+                    )
+                remote.replaceFile(
+                    "$SHARED_ROOT/changes/$opId.json",
+                    event.toString().toByteArray(),
+                )
+            }
+
+            assertSyncSuccess("old client snapshot preserves legacy baseline", repositoryA.syncNow(COUPLE_ID))
+            val state = daoA.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(5L, state.legacyHugCount)
+            assertEquals(1L, com.example.data.HugCounterState.count(state.hugCountersJson, Partner.LYOVA))
+            assertEquals(6L, state.hugCount)
+        }
+    }
+
+    @Test
+    fun memoryPhotoReplacementClearsStaleLocalPathAndDownloadsNewPhoto() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val oldPhoto = File(ApplicationProvider.getApplicationContext<Context>().filesDir, "old-memory-photo.jpg")
+                .apply { writeBytes(byteArrayOf(1, 1, 1)) }
+            val localMemory = com.example.data.local.MemoryEntity(
+                id = "memory-photo-replacement",
+                coupleId = COUPLE_ID,
+                authorUid = OWNER_A,
+                author = "Лёва",
+                memberUidsCsv = "$OWNER_A,$OWNER_B",
+                title = "Фото",
+                story = "Старое фото",
+                epochDay = 20000L,
+                photoRemoteName = "mem_old.jpg",
+                localPhotoPath = oldPhoto.absolutePath,
+                revision = 1L,
+                createdAt = 100L,
+                updatedAt = 100L,
+            )
+            daoA.upsertMemory(localMemory)
+            val newPhotoBytes = byteArrayOf(9, 8, 7, 6)
+            remote.replaceFile("$SHARED_ROOT/media/mem_new.jpg", newPhotoBytes)
+            val memoryData = JSONObject()
+                .put("id", localMemory.id)
+                .put("authorUid", OWNER_B)
+                .put("author", "Уляша")
+                .put("memberUids", org.json.JSONArray().put(OWNER_A).put(OWNER_B))
+                .put("title", "Фото")
+                .put("story", "Новое фото")
+                .put("epochDay", 20000L)
+                .put("photoRemoteName", "mem_new.jpg")
+                .put("revision", 2L)
+                .put("createdAt", 100L)
+                .put("updatedAt", 200L)
+            val event = JSONObject()
+                .put("opId", "memory-photo-replacement-event")
+                .put("entityType", YandexDiskSyncEngine.ENTITY_MEMORY)
+                .put("data", memoryData)
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/memory-photo-replacement.json",
+                event.toString().toByteArray(),
+            )
+
+            assertSyncSuccess("memory photo replacement is applied", repositoryA.syncNow(COUPLE_ID))
+            val updated = daoA.getMemoryById(localMemory.id)!!
+            assertEquals("mem_new.jpg", updated.photoRemoteName)
+            assertTrue(updated.localPhotoPath != oldPhoto.absolutePath)
+            assertTrue(File(updated.localPhotoPath!!).isFile)
+            assertEquals(newPhotoBytes.toList(), File(updated.localPhotoPath!!).readBytes().toList())
+        }
+    }
+
+    @Test
+    fun cleanInstallDoesNotAddLegacyJournalEventsOnTopOfSnapshot() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val snapshot = couple().copy(hugCount = 10L, legacyHugCount = 10L)
+            remote.replaceFile(
+                "$SHARED_ROOT/couple.json",
+                YandexDiskSyncEngine.serializeCoupleSnapshot(snapshot).toByteArray(),
+            )
+            repeat(10) { index ->
+                val opId = "hug_legacy-history-$index"
+                val event = JSONObject()
+                    .put("opId", opId)
+                    .put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
+                    .put("data", JSONObject().put("sender", Partner.LYOVA.name).put("lastHugAt", 100L + index))
+                remote.replaceFile(
+                    "$SHARED_ROOT/changes/$opId.json",
+                    event.toString().toByteArray(),
+                )
+            }
+
+            assertSyncSuccess("clean install pulls existing legacy journal", repositoryA.syncNow(COUPLE_ID))
+            val state = daoA.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(10L, state.legacyHugCount)
+            assertEquals(10L, state.hugCount)
+        }
+    }
+
+    @Test
+    fun oldClientSnapshotAndLegacyJournalAreReconciledWithoutAddition() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            // A 1.0.8 snapshot has only hugCount. Its journal contains the same
+            // eleven events, including the latest hug from the old client.
+            val oldSnapshot = JSONObject()
+                .put("id", COUPLE_ID)
+                .put("hugCount", 11L)
+                .toString()
+            remote.replaceFile("$SHARED_ROOT/couple.json", oldSnapshot.toByteArray())
+            repeat(11) { index ->
+                val opId = "hug_old-client-$index"
+                val event = JSONObject()
+                    .put("opId", opId)
+                    .put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
+                    .put("data", JSONObject().put("sender", Partner.ULYASHA.name).put("lastHugAt", 200L + index))
+                remote.replaceFile(
+                    "$SHARED_ROOT/changes/$opId.json",
+                    event.toString().toByteArray(),
+                )
+            }
+
+            assertSyncSuccess("mixed-version sync reconciles old snapshot and events", repositoryA.syncNow(COUPLE_ID))
+            val state = daoA.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(11L, state.legacyHugCount)
+            assertEquals(11L, state.hugCount)
+        }
+    }
+
+    @Test
+    fun concurrentHugsFromBothPartners_areMergedWithoutLossOrDoubleCount() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, _, daoB, _ ->
+            val sends = listOf(
+                async(Dispatchers.IO) { repositoryA.sendHug(COUPLE_ID, Partner.LYOVA) },
+                async(Dispatchers.IO) { repositoryB.sendHug(COUPLE_ID, Partner.ULYASHA) },
+            ).awaitAll()
+            assertTrue(sends.all { it.isSuccess })
+
+            assertSyncSuccess("A uploads its concurrent hug", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B merges both concurrent hugs", repositoryB.syncNow(COUPLE_ID))
+            assertSyncSuccess("A receives B's counter", repositoryA.syncNow(COUPLE_ID))
+
+            val state = daoB.getCoupleSpace(COUPLE_ID)
+            val counters = state?.hugCountersJson ?: "{}"
+            assertEquals(1L, com.example.data.HugCounterState.count(counters, Partner.LYOVA))
+            assertEquals(1L, com.example.data.HugCounterState.count(counters, Partner.ULYASHA))
+            assertEquals(2L, state?.hugCount)
+
+            assertSyncSuccess("replay keeps both counters stable", repositoryB.syncNow(COUPLE_ID))
+            val replayed = daoB.getCoupleSpace(COUPLE_ID)
+            assertEquals(1L, com.example.data.HugCounterState.count(replayed?.hugCountersJson ?: "{}", Partner.LYOVA))
+            assertEquals(1L, com.example.data.HugCounterState.count(replayed?.hugCountersJson ?: "{}", Partner.ULYASHA))
+            assertEquals(2L, replayed?.hugCount)
+        }
+    }
+
+    @Test
+    fun homePhotoDeletionWinsOverActiveSnapshotWithSameVersion() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            daoA.upsertCoupleSpace(
+                couple().copy(
+                    homePhotoRemoteName = "home_old.jpg",
+                    homePhotoLocalPath = "/tmp/home_old.jpg",
+                    homePhotoRevision = 2L,
+                    homePhotoAuthorUid = OWNER_A,
+                    homePhotoDeletedAt = null,
+                ),
+            )
+            val remoteSnapshot = couple().copy(
+                homePhotoRemoteName = null,
+                homePhotoRevision = 2L,
+                homePhotoAuthorUid = OWNER_A,
+                homePhotoDeletedAt = 300L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/couple.json",
+                YandexDiskSyncEngine.serializeCoupleSnapshot(remoteSnapshot).toByteArray(),
+            )
+
+            assertSyncSuccess("home photo tombstone wins", repositoryA.syncNow(COUPLE_ID))
+            val state = daoA.getCoupleSpace(COUPLE_ID)
+            assertNull(state?.homePhotoRemoteName)
+            assertEquals(300L, state?.homePhotoDeletedAt)
+            assertNull(state?.homePhotoLocalPath)
+        }
+    }
+
+    @Test
+    fun coupleSnapshotEqualTimestampUsesDeterministicFieldTieBreak() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
+            daoA.upsertCoupleSpace(
+                couple().copy(
+                    lyovaStatus = "Z локальная правка",
+                    lyovaMoodUpdatedAt = 100L,
+                ),
+            )
+            daoB.upsertCoupleSpace(
+                couple().copy(
+                    lyovaStatus = "A локальная правка",
+                    lyovaMoodUpdatedAt = 100L,
+                ),
+            )
+            val remoteSnapshot = couple().copy(
+                lyovaStatus = "M удалённая правка",
+                lyovaMoodUpdatedAt = 100L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/couple.json",
+                YandexDiskSyncEngine.serializeCoupleSnapshot(remoteSnapshot).toByteArray(),
+            )
+
+            assertSyncSuccess("device A resolves equal timestamp", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("device B resolves equal timestamp", repositoryB.syncNow(COUPLE_ID))
+            assertEquals(
+                daoA.getCoupleSpace(COUPLE_ID)?.lyovaStatus,
+                daoB.getCoupleSpace(COUPLE_ID)?.lyovaStatus,
+            )
+            assertEquals("Z локальная правка", daoA.getCoupleSpace(COUPLE_ID)?.lyovaStatus)
+        }
+    }
+
+    @Test
+    fun noteDeletionWinsEvenWhenItsDeviceClockIsBehind() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val local = com.example.data.local.LoveNoteEntity(
+                id = "clock-skew-delete-note",
+                coupleId = COUPLE_ID,
+                authorUid = OWNER_A,
+                author = "Лёва",
+                memberUidsCsv = "$OWNER_A,$OWNER_B",
+                title = "Записка",
+                body = "Активная запись",
+                category = "LOVE",
+                paperTint = "PINK",
+                favorite = false,
+                revision = 2L,
+                createdAt = 100L,
+                updatedAt = 900L,
+            )
+            daoA.upsertNote(local)
+            val deleted = JSONObject()
+                .put("id", local.id)
+                .put("authorUid", OWNER_B)
+                .put("author", "Уляша")
+                .put("memberUids", org.json.JSONArray().put(OWNER_A).put(OWNER_B))
+                .put("title", local.title)
+                .put("body", local.body)
+                .put("category", local.category)
+                .put("paperTint", local.paperTint)
+                .put("favorite", false)
+                .put("revision", 3L)
+                .put("createdAt", 100L)
+                .put("updatedAt", 100L)
+                .put("deletedAt", 100L)
+            val event = JSONObject()
+                .put("opId", "clock-skew-delete-event")
+                .put("entityType", YandexDiskSyncEngine.ENTITY_NOTE)
+                .put("data", deleted)
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/clock-skew-delete.json",
+                event.toString().toByteArray(),
+            )
+
+            assertSyncSuccess("tombstone wins over newer active timestamp", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(100L, daoA.getNoteById(local.id)?.deletedAt)
+        }
+    }
+
+    @Test
+    fun higherRevisionWinsWhenRemoteDeviceClockIsBehind() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val local = com.example.data.local.LoveNoteEntity(
+                id = "clock-skew-revision-note",
+                coupleId = COUPLE_ID,
+                authorUid = OWNER_A,
+                author = "Лёва",
+                memberUidsCsv = "$OWNER_A,$OWNER_B",
+                title = "Старая версия",
+                body = "Текст",
+                category = "LOVE",
+                paperTint = "PINK",
+                favorite = false,
+                revision = 2L,
+                createdAt = 100L,
+                updatedAt = 900L,
+            )
+            daoA.upsertNote(local)
+            val remoteData = JSONObject()
+                .put("id", local.id)
+                .put("authorUid", OWNER_B)
+                .put("author", "Уляша")
+                .put("memberUids", org.json.JSONArray().put(OWNER_A).put(OWNER_B))
+                .put("title", "Более новая версия")
+                .put("body", "Текст")
+                .put("category", "LOVE")
+                .put("paperTint", "PINK")
+                .put("favorite", false)
+                .put("revision", 3L)
+                .put("createdAt", 100L)
+                .put("updatedAt", 100L)
+            val event = JSONObject()
+                .put("opId", "clock-skew-revision-event")
+                .put("entityType", YandexDiskSyncEngine.ENTITY_NOTE)
+                .put("data", remoteData)
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/clock-skew-revision.json",
+                event.toString().toByteArray(),
+            )
+
+            assertSyncSuccess("higher logical revision wins over device clock", repositoryA.syncNow(COUPLE_ID))
+            val updated = daoA.getNoteById(local.id)
+            assertEquals("Более новая версия", updated?.title)
+            assertEquals(3L, updated?.revision)
+        }
+    }
+
+    @Test
+    fun simultaneousSameAuthorEditsConvergeAcrossTwoDevices() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
+            val base = com.example.data.local.LoveNoteEntity(
+                id = "same-author-concurrent-note",
+                coupleId = COUPLE_ID,
+                authorUid = OWNER_A,
+                author = "Лёва",
+                memberUidsCsv = "$OWNER_A,$OWNER_B",
+                title = "Исходная",
+                body = "Исходный текст",
+                category = "LOVE",
+                paperTint = "PINK",
+                favorite = false,
+                revision = 1L,
+                createdAt = 100L,
+                updatedAt = 100L,
+            )
+            val editA = base.copy(title = "Правка устройства A", revision = 2L, updatedAt = 200L)
+            val editB = base.copy(body = "Правка устройства B", revision = 2L, updatedAt = 200L)
+            daoA.upsertNote(editA)
+            daoB.upsertNote(editB)
+            daoA.markEventProcessed(com.example.data.local.ProcessedEventEntity("same-author-event-a", 200L))
+            daoB.markEventProcessed(com.example.data.local.ProcessedEventEntity("same-author-event-b", 200L))
+
+            fun noteEvent(note: com.example.data.local.LoveNoteEntity, opId: String): String {
+                val data = JSONObject()
+                    .put("id", note.id)
+                    .put("authorUid", note.authorUid)
+                    .put("author", note.author)
+                    .put("memberUids", org.json.JSONArray().put(OWNER_A).put(OWNER_B))
+                    .put("title", note.title)
+                    .put("body", note.body)
+                    .put("category", note.category)
+                    .put("paperTint", note.paperTint)
+                    .put("favorite", note.favorite)
+                    .put("revision", note.revision)
+                    .put("createdAt", note.createdAt)
+                    .put("updatedAt", note.updatedAt)
+                return JSONObject()
+                    .put("opId", opId)
+                    .put("entityType", YandexDiskSyncEngine.ENTITY_NOTE)
+                    .put("data", data)
+                    .toString()
+            }
+
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/same-author-a.json",
+                noteEvent(editA, "same-author-event-a").toByteArray(),
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/same-author-b.json",
+                noteEvent(editB, "same-author-event-b").toByteArray(),
+            )
+
+            assertSyncSuccess("device A resolves same-author conflict", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("device B resolves same-author conflict", repositoryB.syncNow(COUPLE_ID))
+            val finalA = daoA.getNoteById(base.id)
+            val finalB = daoB.getNoteById(base.id)
+            assertEquals(finalA?.toDoc(), finalB?.toDoc())
         }
     }
 

@@ -22,6 +22,7 @@ import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import org.json.JSONArray
 import org.json.JSONObject
 
 @RunWith(RobolectricTestRunner::class)
@@ -190,6 +191,57 @@ class CoupleBackupManagerTest {
     }
 
     @Test
+    fun restoreSchema6BackupIntoSchema7PreservesLegacyHugCount() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(
+            context,
+            OnlyForUsDatabase::class.java,
+        ).allowMainThreadQueries().build()
+
+        try {
+            val now = System.currentTimeMillis()
+            database.dao().upsertCoupleSpace(
+                com.example.data.local.CoupleSpaceEntity(
+                    id = "backup-couple-v6",
+                    ownerUid = "backup-owner",
+                    memberUidsCsv = "backup-owner,backup-partner",
+                    startDateEpochDay = null,
+                    startDateUpdatedAt = 0L,
+                    lyovaMood = null,
+                    lyovaStatus = "",
+                    lyovaMoodUpdatedAt = 0L,
+                    ulyashaMood = null,
+                    ulyashaStatus = "",
+                    ulyashaMoodUpdatedAt = 0L,
+                    hugCount = 7L,
+                    lastHugBy = null,
+                    lastHugAt = 0L,
+                    legacyHugCount = 7L,
+                    revision = 1L,
+                    createdAt = now,
+                    updatedAt = now,
+                ),
+            )
+            val v7Archive = File(context.cacheDir, "backup-v7-source.zip")
+            val v6Archive = File(context.cacheDir, "backup-v6-compat.zip")
+            val manager = CoupleBackupManager(context, database, ::portableRename)
+            assertTrue(manager.exportTo(Uri.fromFile(v7Archive)).isSuccess)
+            rewriteBackupAsSchema6(v7Archive, v6Archive)
+
+            database.openHelper.writableDatabase.execSQL("DELETE FROM couple_spaces")
+            assertTrue(manager.restoreFrom(Uri.fromFile(v6Archive)).isSuccess)
+
+            val restored = database.dao().getCoupleSpace("backup-couple-v6")
+            assertNotNull(restored)
+            assertEquals(7L, restored?.hugCount)
+            assertEquals(7L, restored?.legacyHugCount)
+            assertEquals("{}", restored?.hugCountersJson)
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun backupRestoresRoomRowsAndQueuedMemoryPhoto() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val database = Room.inMemoryDatabaseBuilder(
@@ -337,6 +389,57 @@ class CoupleBackupManagerTest {
             remoteName = remoteName,
             userId = userId,
         )
+    }
+
+    private fun rewriteBackupAsSchema6(source: File, destination: File) {
+        val entries = linkedMapOf<String, ByteArray>()
+        ZipInputStream(source.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entries[entry.name] = zip.readBytes()
+                zip.closeEntry()
+            }
+        }
+
+        val manifest = JSONObject(entries["manifest.json"]!!.toString(Charsets.UTF_8))
+        val data = JSONObject(entries["data.json"]!!.toString(Charsets.UTF_8))
+        val tables = data.getJSONObject("tables")
+        val coupleTable = tables.getJSONObject("couple_spaces")
+        val columns = coupleTable.getJSONArray("columns")
+        val rows = coupleTable.getJSONArray("rows")
+        val hugCountersIndex = (0 until columns.length()).first { columns.getString(it) == "hugCountersJson" }
+        val legacyCountIndex = (0 until columns.length()).first { columns.getString(it) == "legacyHugCount" }
+        val oldColumns = JSONArray()
+        for (index in 0 until columns.length()) {
+            if (index != hugCountersIndex && index != legacyCountIndex) {
+                oldColumns.put(columns.get(index))
+            }
+        }
+        val oldRows = JSONArray()
+        for (rowIndex in 0 until rows.length()) {
+            val row = rows.getJSONArray(rowIndex)
+            val oldRow = JSONArray()
+            for (columnIndex in 0 until row.length()) {
+                if (columnIndex != hugCountersIndex && columnIndex != legacyCountIndex) {
+                    oldRow.put(row.get(columnIndex))
+                }
+            }
+            oldRows.put(oldRow)
+        }
+        tables.put("couple_spaces", JSONObject().put("columns", oldColumns).put("rows", oldRows))
+        manifest.put("schemaVersion", 6)
+        val dataBytes = data.toString().toByteArray(Charsets.UTF_8)
+        manifest.put("dataSha256", sha256(dataBytes))
+        entries["data.json"] = dataBytes
+        entries["manifest.json"] = manifest.toString().toByteArray(Charsets.UTF_8)
+
+        ZipOutputStream(destination.outputStream()).use { zip ->
+            entries.forEach { (name, bytes) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
     }
 
     private fun restoreStagingEntries(context: Context): Set<String> =
