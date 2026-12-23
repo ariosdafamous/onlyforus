@@ -569,7 +569,6 @@ class YandexDiskSyncEngine(
         val local = dao.getCoupleSpace(coupleId) ?: return false
         val sentAt = data.optLong("lastHugAt", 0L)
         val sender = data.optString("sender").ifBlank { local.lastHugBy }
-        val hasCounterState = data.has("hugCountersJson")
         val mergedCounters = HugCounterState.merge(
             local.hugCountersJson,
             data.optString("hugCountersJson", "{}"),
