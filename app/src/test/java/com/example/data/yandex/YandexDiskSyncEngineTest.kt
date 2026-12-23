@@ -101,6 +101,50 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun malformedAndUnsupportedRemoteEventsRemainUnprocessedAndCanBeRetried() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/000_malformed.json",
+                "{".toByteArray(),
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/001_missing_data.json",
+                """{"opId":"missing-data","entityType":"WISHLIST"}""".toByteArray(),
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/002_unknown_type.json",
+                """{"opId":"unknown-type","entityType":"FUTURE_ENTITY","data":{}}""".toByteArray(),
+            )
+
+            assertSyncSuccess("malformed remote events are skipped safely", repositoryA.syncNow(COUPLE_ID))
+            assertFalse(daoA.isEventProcessed("000_malformed"))
+            assertFalse(daoA.isEventProcessed("missing-data"))
+            assertFalse(daoA.isEventProcessed("001_missing_data"))
+            assertFalse(daoA.isEventProcessed("unknown-type"))
+            assertFalse(daoA.isEventProcessed("002_unknown_type"))
+
+            val recovered = wishlistItem(
+                id = "recovered-after-corrupt-event",
+                authorUid = OWNER_B,
+                title = "Восстановленное событие",
+                revision = 1L,
+                updatedAt = 500L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/000_malformed.json",
+                wishlistEvent(recovered.toDoc(), "recovered-event").toByteArray(),
+            )
+
+            assertSyncSuccess("repaired event is applied on retry", repositoryA.syncNow(COUPLE_ID))
+            assertEquals("Восстановленное событие", daoA.getWishlistItemById(recovered.id)?.title)
+            assertTrue(daoA.isEventProcessed("recovered-event"))
+            assertTrue(daoA.isEventProcessed("000_malformed"))
+            assertFalse(daoA.isEventProcessed("001_missing_data"))
+            assertFalse(daoA.isEventProcessed("002_unknown_type"))
+        }
+    }
+
+    @Test
     fun wishlistCreateUpdateDelete_syncsBetweenTwoIndependentRoomDatabases() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val databaseA = Room.inMemoryDatabaseBuilder(context, OnlyForUsDatabase::class.java)
