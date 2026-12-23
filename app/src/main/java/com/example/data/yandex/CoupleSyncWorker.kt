@@ -13,6 +13,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.data.CoupleRepository
+import com.example.data.SyncApiException
 import com.example.data.local.OnlyForUsDatabase
 import kotlinx.coroutines.delay
 import java.util.concurrent.TimeUnit
@@ -30,7 +31,8 @@ class CoupleSyncWorker(
         val coupleId = inputData.getString(KEY_COUPLE_ID)?.takeIf { it.isNotBlank() }
             ?: return Result.failure()
         val sessionStore = YandexSessionStore(applicationContext)
-        val session = sessionStore.getSession() ?: return Result.retry()
+        // Keep periodic work alive while the user reconnects Yandex.
+        val session = sessionStore.getSession() ?: return Result.success()
         val dao = OnlyForUsDatabase.getInstance(applicationContext).dao()
         val repository = CoupleRepository(
             appContext = applicationContext,
@@ -42,7 +44,15 @@ class CoupleSyncWorker(
         // Drain writes that arrived while a previous sync was already running.
         repeat(MAX_DRAIN_PASSES) {
             val result = repository.syncNow(coupleId)
-            if (result.isFailure) return Result.retry()
+            if (result.isFailure) {
+                val error = result.exceptionOrNull()
+                return if (isPermanentSyncFailure(error)) {
+                    // Success stops this one-time retry chain but keeps periodic work scheduled.
+                    Result.success()
+                } else {
+                    Result.retry()
+                }
+            }
             if (dao.getPendingOpsCount(coupleId) == 0) {
                 // Give a concurrent UI edit a chance to enter the durable outbox
                 // before declaring this work item fully drained.
@@ -56,6 +66,18 @@ class CoupleSyncWorker(
     companion object {
         const val KEY_COUPLE_ID = "couple_id"
         private const val MAX_DRAIN_PASSES = 5
+
+        internal fun isPermanentSyncFailure(error: Throwable?): Boolean {
+            var current = error
+            val visited = mutableSetOf<Throwable>()
+            while (current != null && visited.add(current)) {
+                if (current is SyncApiException && current.httpCode in setOf(400, 401, 403)) {
+                    return true
+                }
+                current = current.cause
+            }
+            return false
+        }
     }
 }
 

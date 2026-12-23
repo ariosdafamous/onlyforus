@@ -3,6 +3,7 @@ package com.example.data.yandex
 import android.content.Context
 import android.util.Log
 import com.example.data.OperationType
+import com.example.data.HugCounterState
 import com.example.data.PartnerAvatars
 import com.example.data.friendlyNetworkError
 import com.example.data.local.CoupleSpaceEntity
@@ -96,6 +97,7 @@ class YandexDiskSyncEngine(
 
                 // 2. Push local pending ops & photos first (append-only, safe concurrently)
                 currentStep = "pushPendingOps"
+                var pendingUploadFailure: Exception? = null
                 val pending = dao.getPendingOps(coupleId)
                 for (op in pending) {
                     try {
@@ -131,7 +133,8 @@ class YandexDiskSyncEngine(
                         throw e
                     } catch (e: Exception) {
                         dao.incrementRetry(op.opId)
-                        throw e
+                        if (pendingUploadFailure == null) pendingUploadFailure = e
+                        // Keep this item queued, but continue other uploads and remote pulls.
                     }
                 }
 
@@ -147,17 +150,54 @@ class YandexDiskSyncEngine(
                     .sortedBy { it.name }
 
                 currentStep = "pullChanges"
+                // Legacy clients publish a cumulative hugCount snapshot as well as
+                // immutable hug events. Reconcile them with max(), never addition:
+                // the snapshot may already include every event in this journal.
+                val legacyHugEventIds = linkedSetOf<String>()
                 for (item in remoteChanges) {
                     val raw = diskClient.downloadText(item.path) ?: continue
-                    val opId = runCatching { JSONObject(raw).optString("opId") }
-                        .getOrNull()
+                    val eventJson = runCatching { JSONObject(raw) }.getOrNull()
+                    val opId = eventJson?.optString("opId")
                         ?.takeIf { it.isNotBlank() }
+                    val eventData = eventJson?.optJSONObject("data")
+                    if (
+                        opId != null &&
+                        eventJson?.optString("entityType") == ENTITY_HUG &&
+                        eventData != null &&
+                        !eventData.has("hugCountersJson")
+                    ) {
+                        // Count even already-processed events: a clean install has no
+                        // processed_events rows, while an existing install may have them.
+                        legacyHugEventIds += opId
+                    }
                     if (opId != null && dao.isEventProcessed(opId)) continue
                     applyChangeEvent(coupleId, raw)
                 }
 
-                // 5. Refresh the metadata snapshot. Hug counts are updated atomically
-                // with their deduplication markers, so a global event count is unnecessary.
+                // The append-only journal is the deduplicated source for legacy hugs.
+                // Keep a larger snapshot baseline in case an older history predates
+                // the journal, but never add journal events on top of that baseline.
+                dao.getCoupleSpace(coupleId)?.let { localCouple ->
+                    val reconciledLegacyHugs = maxOf(
+                        localCouple.legacyHugCount,
+                        legacyHugEventIds.size.toLong(),
+                    )
+                    val reconciledHugCount =
+                        reconciledLegacyHugs + HugCounterState.total(localCouple.hugCountersJson)
+                    if (
+                        reconciledLegacyHugs != localCouple.legacyHugCount ||
+                        reconciledHugCount != localCouple.hugCount
+                    ) {
+                        dao.upsertCoupleSpace(
+                            localCouple.copy(
+                                legacyHugCount = reconciledLegacyHugs,
+                                hugCount = reconciledHugCount,
+                            ),
+                        )
+                    }
+                }
+
+                // 5. Refresh the metadata snapshot after legacy journal reconciliation.
                 currentStep = "uploadCoupleSnapshot"
                 dao.getCoupleSpace(coupleId)?.let { localCouple ->
                     diskClient.uploadText(coupleFile, serializeCoupleSnapshot(localCouple))
@@ -201,6 +241,10 @@ class YandexDiskSyncEngine(
                 }
 
                 sessionStore.setLastSyncedAt(System.currentTimeMillis())
+                pendingUploadFailure?.let {
+                    currentStep = "pendingUploadOpsPartialFailure"
+                    throw it
+                }
                 Result.success(Unit)
             } catch (e: CancellationException) {
                 throw e
@@ -418,6 +462,24 @@ class YandexDiskSyncEngine(
             local.homePhotoAuthorUid.ifBlank { local.ownerUid },
         ) > 0
 
+        val mergedHugCounters = HugCounterState.merge(
+            local?.hugCountersJson ?: "{}",
+            json.optString("hugCountersJson", "{}"),
+        )
+        val localLegacyHugs = maxOf(
+            local?.legacyHugCount ?: 0L,
+            ((local?.hugCount ?: 0L) - HugCounterState.total(local?.hugCountersJson ?: "{}")).coerceAtLeast(0L),
+        )
+        // Older app versions publish only a cumulative hugCount. It is an
+        // independent legacy baseline: do not subtract this device's CRDT counters,
+        // because those counters may represent hugs absent from the old snapshot.
+        val remoteLegacyHugs = if (json.has("legacyHugCount")) {
+            json.optLong("legacyHugCount", 0L).coerceAtLeast(0L)
+        } else {
+            json.optLong("hugCount", 0L).coerceAtLeast(0L)
+        }
+        val mergedLegacyHugs = maxOf(localLegacyHugs, remoteLegacyHugs)
+
         val merged = CoupleSpaceEntity(
             id = coupleId,
             ownerUid = local?.ownerUid?.ifBlank { json.optString("ownerUid") }
@@ -435,7 +497,9 @@ class YandexDiskSyncEngine(
             ulyashaMood = if (useRemoteUlyasha) json.optString("ulyashaMood").ifBlank { null } else local.ulyashaMood,
             ulyashaStatus = if (useRemoteUlyasha) json.optString("ulyashaStatus") else local.ulyashaStatus,
             ulyashaMoodUpdatedAt = if (useRemoteUlyasha) remoteUlyashaUpdated else local.ulyashaMoodUpdatedAt,
-            hugCount = maxOf(local?.hugCount ?: 0L, json.optLong("hugCount", 0L)),
+            hugCountersJson = mergedHugCounters,
+            legacyHugCount = mergedLegacyHugs,
+            hugCount = mergedLegacyHugs + HugCounterState.total(mergedHugCounters),
             lastHugBy = if (json.optLong("lastHugAt", 0L) >= (local?.lastHugAt ?: 0L)) {
                 json.optString("lastHugBy").ifBlank { local?.lastHugBy }
             } else {
@@ -512,13 +576,20 @@ class YandexDiskSyncEngine(
         val local = dao.getCoupleSpace(coupleId) ?: return false
         val sentAt = data.optLong("lastHugAt", 0L)
         val sender = data.optString("sender").ifBlank { local.lastHugBy }
-        // The couple snapshot may already contain this hug's aggregate count. Only
-        // increment when the event is newer than the snapshot/local hug watermark.
-        val isNewHug = sentAt > local.lastHugAt
+        val mergedCounters = HugCounterState.merge(
+            local.hugCountersJson,
+            data.optString("hugCountersJson", "{}"),
+        )
+        // Legacy events are counted from the complete append-only journal after
+        // the pull pass. Do not increment here: the couple.json snapshot may
+        // already include this event, which would otherwise count it twice.
+        val legacyCount = local.legacyHugCount
         dao.applyRemoteHug(
             local.copy(
-                hugCount = if (isNewHug) local.hugCount + 1L else local.hugCount,
-                lastHugBy = if (isNewHug) sender else local.lastHugBy,
+                hugCountersJson = mergedCounters,
+                legacyHugCount = legacyCount,
+                hugCount = legacyCount + HugCounterState.total(mergedCounters),
+                lastHugBy = if (sentAt >= local.lastHugAt) sender else local.lastHugBy,
                 lastHugAt = maxOf(local.lastHugAt, sentAt),
                 updatedAt = maxOf(local.updatedAt, sentAt),
             ),
@@ -533,27 +604,25 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
-            return
-        }
-        dao.upsertNote(
-            LoveNoteEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                author = data.optString("author"),
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                body = data.optString("body"),
-                category = data.optString("category"),
-                paperTint = data.optString("paperTint"),
-                favorite = data.optBoolean("favorite", false),
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
-            ),
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
+        val remote = LoveNoteEntity(
+            id = id, coupleId = coupleId, authorUid = remoteAuthor,
+            author = data.optString("author"),
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"), body = data.optString("body"),
+            category = data.optString("category"), paperTint = data.optString("paperTint"),
+            favorite = data.optBoolean("favorite", false), revision = remoteRevision,
+            createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt, deletedAt = remoteDeletedAt,
         )
+        if (local != null && !remoteWins(
+                local.deletedAt, remote.deletedAt,
+                local.updatedAt, local.revision, local.authorUid,
+                remote.updatedAt, remote.revision, remote.authorUid,
+                local.toString(), remote.toString(),
+            )
+        ) return
+        dao.upsertNote(remote)
     }
 
     private suspend fun mergeIdeaEvent(coupleId: String, data: JSONObject) {
@@ -562,27 +631,25 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
-            return
-        }
-        dao.upsertIdea(
-            DateIdeaEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                author = data.optString("author"),
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                details = data.optString("details"),
-                category = data.optString("category"),
-                done = data.optBoolean("done", false),
-                favorite = data.optBoolean("favorite", false),
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
-            ),
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
+        val remote = DateIdeaEntity(
+            id = id, coupleId = coupleId, authorUid = remoteAuthor,
+            author = data.optString("author"),
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"), details = data.optString("details"),
+            category = data.optString("category"), done = data.optBoolean("done", false),
+            favorite = data.optBoolean("favorite", false), revision = remoteRevision,
+            createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt, deletedAt = remoteDeletedAt,
         )
+        if (local != null && !remoteWins(
+                local.deletedAt, remote.deletedAt,
+                local.updatedAt, local.revision, local.authorUid,
+                remote.updatedAt, remote.revision, remote.authorUid,
+                local.toString(), remote.toString(),
+            )
+        ) return
+        dao.upsertIdea(remote)
     }
 
     private suspend fun mergeSpecialDateEvent(coupleId: String, data: JSONObject) {
@@ -591,25 +658,24 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
-            return
-        }
-        dao.upsertSpecialDate(
-            SpecialDateEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                epochDay = data.optLong("epochDay", 0L),
-                repeatsYearly = data.optBoolean("repeatsYearly", true),
-                iconKey = data.optString("iconKey", "HEART"),
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
-            ),
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
+        val remote = SpecialDateEntity(
+            id = id, coupleId = coupleId, authorUid = remoteAuthor,
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"), epochDay = data.optLong("epochDay", 0L),
+            repeatsYearly = data.optBoolean("repeatsYearly", true),
+            iconKey = data.optString("iconKey", "HEART"), revision = remoteRevision,
+            createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt, deletedAt = remoteDeletedAt,
         )
+        if (local != null && !remoteWins(
+                local.deletedAt, remote.deletedAt,
+                local.updatedAt, local.revision, local.authorUid,
+                remote.updatedAt, remote.revision, remote.authorUid,
+                local.toString(), remote.toString(),
+            )
+        ) return
+        dao.upsertSpecialDate(remote)
     }
 
     private suspend fun mergeMemoryEvent(coupleId: String, data: JSONObject) {
@@ -618,28 +684,29 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
-            return
-        }
         val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
-        dao.upsertMemory(
-            MemoryEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                author = data.optString("author"),
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                story = data.optString("story"),
-                epochDay = data.optLong("epochDay", 0L),
-                photoRemoteName = sanitizeMediaName(data.optString("photoRemoteName").ifBlank { null }),
-                localPhotoPath = if (remoteDeletedAt == null) local?.localPhotoPath else null,
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = remoteDeletedAt,
-            ),
+        val remotePhotoName = sanitizeMediaName(data.optString("photoRemoteName").ifBlank { null })
+        val remote = MemoryEntity(
+            id = id, coupleId = coupleId, authorUid = remoteAuthor,
+            author = data.optString("author"),
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"), story = data.optString("story"),
+            epochDay = data.optLong("epochDay", 0L), photoRemoteName = remotePhotoName,
+            localPhotoPath = if (remoteDeletedAt == null && remotePhotoName == local?.photoRemoteName) {
+                local?.localPhotoPath
+            } else null,
+            revision = remoteRevision, createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt, deletedAt = remoteDeletedAt,
         )
+        if (local != null && !remoteWins(
+                local.deletedAt, remote.deletedAt,
+                local.updatedAt, local.revision, local.authorUid,
+                remote.updatedAt, remote.revision, remote.authorUid,
+                local.copy(localPhotoPath = null).toString(),
+                remote.copy(localPhotoPath = null).toString(),
+            )
+        ) return
+        dao.upsertMemory(remote)
         if (remoteDeletedAt != null) {
             local?.localPhotoPath?.let { path -> runCatching { File(path).delete() } }
         }
@@ -680,43 +747,50 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
-            return
-        }
-        dao.upsertGame(
-            GameEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                addedBy = data.optString("addedBy"),
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                platform = data.optString("platform"),
-                genre = data.optString("genre"),
-                coop = data.optBoolean("coop", true),
-                status = data.optString("status"),
-                rating = data.optInt("rating", 0).coerceIn(0, 5),
-                review = data.optString("review"),
-                completedAt = if (data.isNull("completedAt")) null else data.optLong("completedAt"),
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
-            ),
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
+        val remote = GameEntity(
+            id = id, coupleId = coupleId, authorUid = remoteAuthor,
+            addedBy = data.optString("addedBy"),
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"), platform = data.optString("platform"),
+            genre = data.optString("genre"), coop = data.optBoolean("coop", true),
+            status = data.optString("status"), rating = data.optInt("rating", 0).coerceIn(0, 5),
+            review = data.optString("review"),
+            completedAt = if (data.isNull("completedAt")) null else data.optLong("completedAt"),
+            revision = remoteRevision, createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt, deletedAt = remoteDeletedAt,
         )
+        if (local != null && !remoteWins(
+                local.deletedAt, remote.deletedAt,
+                local.updatedAt, local.revision, local.authorUid,
+                remote.updatedAt, remote.revision, remote.authorUid,
+                local.toString(), remote.toString(),
+            )
+        ) return
+        dao.upsertGame(remote)
     }
 
     private fun remoteWins(
+        localDeletedAt: Long?,
+        remoteDeletedAt: Long?,
         localUpdatedAt: Long,
         localRevision: Long,
         localAuthor: String,
         remoteUpdatedAt: Long,
         remoteRevision: Long,
         remoteAuthor: String,
+        localContentKey: String,
+        remoteContentKey: String,
     ): Boolean {
+        // A tombstone must not lose solely because the deleting device clock is behind.
+        if (localDeletedAt == null && remoteDeletedAt != null) return true
+        if (localDeletedAt != null && remoteDeletedAt == null) return false
         if (remoteUpdatedAt != localUpdatedAt) return remoteUpdatedAt > localUpdatedAt
         if (remoteRevision != localRevision) return remoteRevision > localRevision
-        return remoteAuthor >= localAuthor
+        if (remoteAuthor != localAuthor) return remoteAuthor > localAuthor
+        // Same-account devices can emit equal timestamps/revisions. Compare identical
+        // entity representations so every device deterministically selects one winner.
+        return remoteContentKey > localContentKey
     }
 
     private fun wishlistRemoteWins(
@@ -813,6 +887,8 @@ class YandexDiskSyncEngine(
             put("ulyashaStatus", entity.ulyashaStatus)
             put("ulyashaMoodUpdatedAt", entity.ulyashaMoodUpdatedAt)
             put("hugCount", entity.hugCount)
+            put("hugCountersJson", entity.hugCountersJson)
+            put("legacyHugCount", entity.legacyHugCount)
             if (entity.lastHugBy == null) put("lastHugBy", JSONObject.NULL) else put("lastHugBy", entity.lastHugBy)
             put("lastHugAt", entity.lastHugAt)
             put("helpPingAt", entity.helpPingAt)

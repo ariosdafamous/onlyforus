@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.DateUtils
+import com.example.data.HugCounterState
 import com.example.data.MoodType
 import com.example.data.NotePaperTint
 import com.example.data.Partner
@@ -570,19 +571,28 @@ fun HomeScreen(
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
-                        val hugCount = uiState.couple.hugCount
-                        val lastBy = uiState.couple.lastHugBy?.let { Partner.fromStored(it) }
+                        val hugCounters = uiState.couple.hugCountersJson
+                        val lyovaHugs = HugCounterState.count(hugCounters, Partner.LYOVA)
+                        val ulyashaHugs = HugCounterState.count(hugCounters, Partner.ULYASHA)
                         Text(
-                            text = if (hugCount == 0L) {
-                                "Отправьте первое виртуальное объятие"
-                            } else {
-                                val word = DateUtils.pluralRu(hugCount, "объятие", "объятия", "объятий")
-                                val suffix = lastBy?.let { " · ${it.displayName}" } ?: ""
-                                "$hugCount $word$suffix"
-                            },
+                            text = "Лёва обнял Ульяшу: $lyovaHugs",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("hug_count_lyova"),
                         )
+                        Text(
+                            text = "Ульяша обняла Лёву: $ulyashaHugs",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("hug_count_ulyasha"),
+                        )
+                        if (uiState.couple.legacyHugCount > 0L) {
+                            Text(
+                                text = "До раздельного учёта: ${uiState.couple.legacyHugCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
