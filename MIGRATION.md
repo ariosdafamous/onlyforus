@@ -4,7 +4,7 @@
 
 - Application ID: `com.aistudio.lyovaulyasha.qmrtxk`
 - Namespace: `com.example`
-- Версия pre-release: `1.0.1` (versionCode 2)
+- Текущая версия: `1.0.8` (versionCode 9); распространяемые сборки публикуются как GitHub Pre-release.
 - Room schema: `3` в ветке avatar picker; версия 2 в main до слияния этой ветки.
 
 ## 1. Активная архитектура
