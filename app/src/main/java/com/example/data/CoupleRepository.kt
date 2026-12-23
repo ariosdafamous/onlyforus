@@ -937,11 +937,10 @@ class CoupleRepository(
     suspend fun deleteMemory(coupleId: String, memoryId: String): Result<Unit> = try {
         val now = System.currentTimeMillis()
         val local = dao.getMemoryById(memoryId) ?: return Result.success(Unit)
-        local.localPhotoPath?.let { path ->
-            withContext(Dispatchers.IO) { runCatching { File(path).delete() } }
-        }
+        require(local.coupleId == coupleId) { "Воспоминание принадлежит другой паре" }
+        // Keep the local photo until the DELETE event reaches Disk. A queued CREATE
+        // may still need this file first; deleting it here would block the whole outbox.
         val tombstone = local.copy(
-            localPhotoPath = null,
             deletedAt = now,
             revision = local.revision + 1L,
             updatedAt = now,
