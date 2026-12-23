@@ -49,6 +49,41 @@ import java.io.File
 class YandexDiskSyncEngineTest {
 
     @Test
+    fun legacyCoupleSnapshotDoesNotDoubleCountKnownPerPartnerHugs() = runBlocking {
+        withFixture { context, dao, sessionStore ->
+            val counters = com.example.data.HugCounterState.increment(
+                "{}",
+                Partner.LYOVA,
+                "device-a",
+            )
+            dao.upsertCoupleSpace(
+                couple().copy(
+                    hugCountersJson = counters,
+                    hugCount = 1L,
+                    legacyHugCount = 0L,
+                ),
+            )
+            // Exercise the public sync flow with a snapshot written by an older client.
+            // The aggregate includes the known CRDT hug plus two historical hugs.
+            val oldSnapshot = JSONObject()
+                .put("id", COUPLE_ID)
+                .put("hugCount", 3L)
+                .toString()
+            sessionStore.setSharedFolderPath(SHARED_ROOT)
+            val remote = SharedFakeDiskApi(
+                initialFiles = mapOf("$SHARED_ROOT/couple.json" to oldSnapshot.toByteArray()),
+            )
+            val syncResult = engine(context, dao, sessionStore, remote).syncCoupleSpace(COUPLE_ID)
+            assertTrue("legacy snapshot sync failed: ${syncResult.exceptionOrNull()?.message}", syncResult.isSuccess)
+
+            val merged = dao.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(2L, merged.legacyHugCount)
+            assertEquals(1L, com.example.data.HugCounterState.count(merged.hugCountersJson, Partner.LYOVA))
+            assertEquals(3L, merged.hugCount)
+        }
+    }
+
+    @Test
     fun findSharedFolderPath_discoversRootFolderUsingCoupleId() = runBlocking {
         withFixture { context, dao, sessionStore ->
             sessionStore.setSharedFolderPath("disk:/missing")
@@ -197,10 +232,92 @@ class YandexDiskSyncEngineTest {
             assertSyncSuccess("A publishes hug event", repositoryA.syncNow(COUPLE_ID))
             assertSyncSuccess("B receives hug event", repositoryB.syncNow(COUPLE_ID))
             assertEquals(1L, daoB.getCoupleSpace(COUPLE_ID)?.hugCount)
+            assertEquals(1L, com.example.data.HugCounterState.count(
+                daoB.getCoupleSpace(COUPLE_ID)?.hugCountersJson ?: "{}",
+                Partner.LYOVA,
+            ))
+            assertEquals(0L, com.example.data.HugCounterState.count(
+                daoB.getCoupleSpace(COUPLE_ID)?.hugCountersJson ?: "{}",
+                Partner.ULYASHA,
+            ))
             assertEquals(Partner.LYOVA.name, daoB.getCoupleSpace(COUPLE_ID)?.lastHugBy)
 
             assertSyncSuccess("B replays hug without double counting", repositoryB.syncNow(COUPLE_ID))
             assertEquals(1L, daoB.getCoupleSpace(COUPLE_ID)?.hugCount)
+
+            assertSyncSuccess("B sends hug back", repositoryB.sendHug(COUPLE_ID, Partner.ULYASHA))
+            assertSyncSuccess("B publishes own hug", repositoryB.syncNow(COUPLE_ID))
+            assertSyncSuccess("A receives hug back", repositoryA.syncNow(COUPLE_ID))
+            val finalState = daoB.getCoupleSpace(COUPLE_ID)
+            assertEquals(1L, com.example.data.HugCounterState.count(finalState?.hugCountersJson ?: "{}", Partner.LYOVA))
+            assertEquals(1L, com.example.data.HugCounterState.count(finalState?.hugCountersJson ?: "{}", Partner.ULYASHA))
+            assertEquals(2L, finalState?.hugCount)
+            assertSyncSuccess("A replays both counters without duplication", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(2L, daoB.getCoupleSpace(COUPLE_ID)?.hugCount)
+        }
+    }
+
+    @Test
+    fun legacyHugEventWithOlderTimestampIsCountedOnce() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val snapshot = couple().copy(
+                hugCount = 2L,
+                legacyHugCount = 2L,
+                lastHugAt = 500L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/couple.json",
+                YandexDiskSyncEngine.serializeCoupleSnapshot(snapshot).toByteArray(),
+            )
+            val event = JSONObject()
+                .put("opId", "hug_legacy-clock-skew")
+                .put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
+                .put(
+                    "data",
+                    JSONObject()
+                        .put("sender", Partner.ULYASHA.name)
+                        .put("lastHugAt", 400L),
+                )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/hug_legacy-clock-skew.json",
+                event.toString().toByteArray(),
+            )
+
+            assertSyncSuccess("legacy event with older timestamp is still counted", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.legacyHugCount)
+            assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.hugCount)
+            assertTrue(daoA.isEventProcessed("hug_legacy-clock-skew"))
+
+            assertSyncSuccess("replayed legacy event is not counted twice", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.legacyHugCount)
+            assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.hugCount)
+        }
+    }
+
+    @Test
+    fun concurrentHugsFromBothPartners_areMergedWithoutLossOrDoubleCount() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, _, daoB, _ ->
+            val sends = listOf(
+                async(Dispatchers.IO) { repositoryA.sendHug(COUPLE_ID, Partner.LYOVA) },
+                async(Dispatchers.IO) { repositoryB.sendHug(COUPLE_ID, Partner.ULYASHA) },
+            ).awaitAll()
+            assertTrue(sends.all { it.isSuccess })
+
+            assertSyncSuccess("A uploads its concurrent hug", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B merges both concurrent hugs", repositoryB.syncNow(COUPLE_ID))
+            assertSyncSuccess("A receives B's counter", repositoryA.syncNow(COUPLE_ID))
+
+            val state = daoB.getCoupleSpace(COUPLE_ID)
+            val counters = state?.hugCountersJson ?: "{}"
+            assertEquals(1L, com.example.data.HugCounterState.count(counters, Partner.LYOVA))
+            assertEquals(1L, com.example.data.HugCounterState.count(counters, Partner.ULYASHA))
+            assertEquals(2L, state?.hugCount)
+
+            assertSyncSuccess("replay keeps both counters stable", repositoryB.syncNow(COUPLE_ID))
+            val replayed = daoB.getCoupleSpace(COUPLE_ID)
+            assertEquals(1L, com.example.data.HugCounterState.count(replayed?.hugCountersJson ?: "{}", Partner.LYOVA))
+            assertEquals(1L, com.example.data.HugCounterState.count(replayed?.hugCountersJson ?: "{}", Partner.ULYASHA))
+            assertEquals(2L, replayed?.hugCount)
         }
     }
 
