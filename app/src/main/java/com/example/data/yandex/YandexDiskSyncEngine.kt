@@ -148,17 +148,54 @@ class YandexDiskSyncEngine(
                     .sortedBy { it.name }
 
                 currentStep = "pullChanges"
+                // Legacy clients publish a cumulative hugCount snapshot as well as
+                // immutable hug events. Reconcile them with max(), never addition:
+                // the snapshot may already include every event in this journal.
+                val legacyHugEventIds = linkedSetOf<String>()
                 for (item in remoteChanges) {
                     val raw = diskClient.downloadText(item.path) ?: continue
-                    val opId = runCatching { JSONObject(raw).optString("opId") }
-                        .getOrNull()
+                    val eventJson = runCatching { JSONObject(raw) }.getOrNull()
+                    val opId = eventJson?.optString("opId")
                         ?.takeIf { it.isNotBlank() }
+                    val eventData = eventJson?.optJSONObject("data")
+                    if (
+                        opId != null &&
+                        eventJson?.optString("entityType") == ENTITY_HUG &&
+                        eventData != null &&
+                        !eventData.has("hugCountersJson")
+                    ) {
+                        // Count even already-processed events: a clean install has no
+                        // processed_events rows, while an existing install may have them.
+                        legacyHugEventIds += opId
+                    }
                     if (opId != null && dao.isEventProcessed(opId)) continue
                     applyChangeEvent(coupleId, raw)
                 }
 
-                // 5. Refresh the metadata snapshot. Hug counts are updated atomically
-                // with their deduplication markers, so a global event count is unnecessary.
+                // The append-only journal is the deduplicated source for legacy hugs.
+                // Keep a larger snapshot baseline in case an older history predates
+                // the journal, but never add journal events on top of that baseline.
+                dao.getCoupleSpace(coupleId)?.let { localCouple ->
+                    val reconciledLegacyHugs = maxOf(
+                        localCouple.legacyHugCount,
+                        legacyHugEventIds.size.toLong(),
+                    )
+                    val reconciledHugCount =
+                        reconciledLegacyHugs + HugCounterState.total(localCouple.hugCountersJson)
+                    if (
+                        reconciledLegacyHugs != localCouple.legacyHugCount ||
+                        reconciledHugCount != localCouple.hugCount
+                    ) {
+                        dao.upsertCoupleSpace(
+                            localCouple.copy(
+                                legacyHugCount = reconciledLegacyHugs,
+                                hugCount = reconciledHugCount,
+                            ),
+                        )
+                    }
+                }
+
+                // 5. Refresh the metadata snapshot after legacy journal reconciliation.
                 currentStep = "uploadCoupleSnapshot"
                 dao.getCoupleSpace(coupleId)?.let { localCouple ->
                     diskClient.uploadText(coupleFile, serializeCoupleSnapshot(localCouple))
@@ -537,14 +574,10 @@ class YandexDiskSyncEngine(
             local.hugCountersJson,
             data.optString("hugCountersJson", "{}"),
         )
-        // Legacy events have no CRDT counter snapshot. Their unique opId is
-        // the deduplication key, so count every unseen event even when device
-        // clocks are skewed or events arrive out of timestamp order.
-        val legacyCount = if (hasCounterState) {
-            local.legacyHugCount
-        } else {
-            local.legacyHugCount + 1L
-        }
+        // Legacy events are counted from the complete append-only journal after
+        // the pull pass. Do not increment here: the couple.json snapshot may
+        // already include this event, which would otherwise count it twice.
+        val legacyCount = local.legacyHugCount
         dao.applyRemoteHug(
             local.copy(
                 hugCountersJson = mergedCounters,
