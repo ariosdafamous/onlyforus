@@ -1491,5 +1491,6 @@ class CoupleRepository(
 
     private companion object {
         const val TAG = "CoupleRepository"
+        val HUG_DEVICE_ID_LOCK = Any()
     }
 }
