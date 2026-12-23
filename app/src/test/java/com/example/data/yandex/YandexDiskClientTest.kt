@@ -210,6 +210,67 @@ class YandexDiskClientTest {
         assertEquals(payload, buffer.readUtf8())
     }
 
+    @Test
+    fun uploadTextImmutable_usesOverwriteFalseAndAcceptsCreatedFile() = runBlocking {
+        val fake = FakeHttpClient(
+            response(200, """{"href":"https://uploader.yandex.net/upload/event"}"""),
+            response(201, ""),
+        )
+
+        client(fake).uploadTextImmutable("disk:/shared/changes/event.json", """{"opId":"event-1"}""")
+
+        assertEquals("false", fake.requests[0].url.queryParameter("overwrite"))
+        assertEquals("PUT", fake.requests[1].method)
+    }
+
+    @Test
+    fun uploadTextImmutable_conflictWithIdenticalContentIsSuccessful() = runBlocking {
+        val payload = """{"opId":"event-1"}"""
+        val fake = FakeHttpClient(
+            response(409, """{"error":"ConflictError","message":"Already exists"}"""),
+            response(200, """{"href":"https://download.yandex.net/event"}"""),
+            response(200, payload),
+        )
+
+        client(fake).uploadTextImmutable("disk:/shared/changes/event.json", payload)
+
+        assertEquals(3, fake.requests.size)
+        assertEquals("/v1/disk/resources/download", fake.requests[1].url.encodedPath)
+    }
+
+    @Test
+    fun uploadTextImmutable_conflictWithDifferentContentFailsWithoutOverwrite() = runBlocking {
+        val fake = FakeHttpClient(
+            response(409, """{"error":"ConflictError","message":"Already exists"}"""),
+            response(200, """{"href":"https://download.yandex.net/event"}"""),
+            response(200, """{"opId":"different-event"}"""),
+        )
+
+        val error = runCatching {
+            client(fake).uploadTextImmutable("disk:/shared/changes/event.json", """{"opId":"event-1"}""")
+        }.exceptionOrNull()
+
+        assertTrue(error is SyncApiException)
+        assertEquals(409, (error as SyncApiException).httpCode)
+        assertEquals(3, fake.requests.size)
+    }
+
+    @Test
+    fun uploadTextImmutable_acceptedButNotCreatedKeepsOperationPending() = runBlocking {
+        val fake = FakeHttpClient(
+            response(200, """{"href":"https://uploader.yandex.net/upload/event"}"""),
+            response(202, """{"href":"https://cloud-api.yandex.net/v1/disk/operations/operation-id"}"""),
+        )
+
+        val error = runCatching {
+            client(fake).uploadTextImmutable("disk:/shared/changes/event.json", """{"opId":"event-1"}""")
+        }.exceptionOrNull()
+
+        assertTrue(error is SyncApiException)
+        assertEquals(503, (error as SyncApiException).httpCode)
+        assertEquals(2, fake.requests.size)
+    }
+
     private fun client(fake: FakeHttpClient) =
         YandexDiskClient(tokenProvider = { "test-token" }, httpClient = fake.client)
 
