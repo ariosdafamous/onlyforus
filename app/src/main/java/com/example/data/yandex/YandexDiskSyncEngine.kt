@@ -470,14 +470,13 @@ class YandexDiskSyncEngine(
             local?.legacyHugCount ?: 0L,
             ((local?.hugCount ?: 0L) - HugCounterState.total(local?.hugCountersJson ?: "{}")).coerceAtLeast(0L),
         )
-        // Older app versions only publish hugCount. Subtract counters already
-        // represented by the merged CRDT state before treating the remainder as legacy.
+        // Older app versions publish only a cumulative hugCount. It is an
+        // independent legacy baseline: do not subtract this device's CRDT counters,
+        // because those counters may represent hugs absent from the old snapshot.
         val remoteLegacyHugs = if (json.has("legacyHugCount")) {
             json.optLong("legacyHugCount", 0L).coerceAtLeast(0L)
         } else {
-            // An older client can carry forward the aggregate from a newer snapshot.
-            // Remove known CRDT increments to avoid counting those hugs twice.
-            (json.optLong("hugCount", 0L) - HugCounterState.total(mergedHugCounters)).coerceAtLeast(0L)
+            json.optLong("hugCount", 0L).coerceAtLeast(0L)
         }
         val mergedLegacyHugs = maxOf(localLegacyHugs, remoteLegacyHugs)
 
