@@ -372,6 +372,22 @@ class YandexDiskSyncEngineTest {
                 .put("hugCount", 5L)
                 .toString()
             remote.replaceFile("$SHARED_ROOT/couple.json", oldSnapshot.toByteArray())
+            repeat(5) { index ->
+                val opId = "hug_old-client-baseline-$index"
+                val event = JSONObject()
+                    .put("opId", opId)
+                    .put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
+                    .put(
+                        "data",
+                        JSONObject()
+                            .put("sender", Partner.ULYASHA.name)
+                            .put("lastHugAt", 100L + index),
+                    )
+                remote.replaceFile(
+                    "$SHARED_ROOT/changes/$opId.json",
+                    event.toString().toByteArray(),
+                )
+            }
 
             assertSyncSuccess("old client snapshot preserves legacy baseline", repositoryA.syncNow(COUPLE_ID))
             val state = daoA.getCoupleSpace(COUPLE_ID)!!
