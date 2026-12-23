@@ -25,7 +25,7 @@ data class DiskResourceItem(
 )
 
 class YandexDiskClient(
-    private val tokenProvider: () -> String?,
+    private val tokenProvider: suspend () -> String?,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
@@ -35,7 +35,7 @@ class YandexDiskClient(
         Os.rename(source.absolutePath, destination.absolutePath)
     },
 ) {
-    private fun requireToken(): String =
+    private suspend fun requireToken(): String =
         tokenProvider()?.takeIf { it.isNotBlank() }
             ?: throw SyncApiException(401, "Не выполнен вход через Яндекс ID")
 
@@ -233,7 +233,7 @@ class YandexDiskClient(
         }
     }
 
-    private fun getUploadHref(remotePath: String, overwrite: Boolean): HttpUrl {
+    private suspend fun getUploadHref(remotePath: String, overwrite: Boolean): HttpUrl {
         val token = requireToken()
         val request = Request.Builder()
             .url(
@@ -254,7 +254,7 @@ class YandexDiskClient(
         }
     }
 
-    private fun getDownloadHrefOrNull(remotePath: String): HttpUrl? {
+    private suspend fun getDownloadHrefOrNull(remotePath: String): HttpUrl? {
         val token = requireToken()
         val request = Request.Builder()
             .url(apiUrl("resources/download", mapOf("path" to remotePath)))
