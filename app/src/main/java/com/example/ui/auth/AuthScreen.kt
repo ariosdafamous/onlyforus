@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -323,6 +324,18 @@ fun AuthScreen(
                                 } else {
                                     Text("Подтвердить код")
                                 }
+                            }
+
+                            TextButton(
+                                onClick = {
+                                    codeVerifier = ""
+                                    confirmationCode = ""
+                                    errorMessage = null
+                                },
+                                enabled = !isLoading,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Начать заново")
                             }
                         }
                     }
