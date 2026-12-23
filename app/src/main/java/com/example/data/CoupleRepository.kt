@@ -215,6 +215,8 @@ class CoupleRepository(
                 !it.photoRemoteName.isNullOrBlank() || !it.photoLocalPath.isNullOrBlank()
             },
             unavailableBackupPhotos = unavailableMemoryPhotos + unavailablePendingPhotos + unavailableHomePhoto,
+            attributedHugCount = couple?.let { HugCounterState.total(it.hugCountersJson) } ?: 0L,
+            legacyHugCount = couple?.legacyHugCount ?: 0L,
         )
     }
 
