@@ -93,7 +93,6 @@ class YandexOAuthClient(
                 .add("grant_type", "authorization_code")
                 .add("code", cleanCode)
                 .add("client_id", clientId)
-                .add("redirect_uri", REDIRECT_URI)
                 .add("code_verifier", codeVerifier)
                 .build()
             val request = Request.Builder()
