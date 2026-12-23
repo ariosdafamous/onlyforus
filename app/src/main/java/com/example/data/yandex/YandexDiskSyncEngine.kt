@@ -464,12 +464,13 @@ class YandexDiskSyncEngine(
             local?.legacyHugCount ?: 0L,
             ((local?.hugCount ?: 0L) - HugCounterState.total(local?.hugCountersJson ?: "{}")).coerceAtLeast(0L),
         )
-        // Older app versions only publish hugCount. Subtract counters already
-        // represented by the merged CRDT state before treating the remainder as legacy.
+        // A pre-1.0.9 client knows nothing about CRDT counters. Its aggregate
+        // hugCount therefore contains only legacy hugs, even when this device has
+        // already recorded newer CRDT hugs that the old client cannot see.
         val remoteLegacyHugs = if (json.has("legacyHugCount")) {
             json.optLong("legacyHugCount", 0L).coerceAtLeast(0L)
         } else {
-            (json.optLong("hugCount", 0L) - HugCounterState.total(mergedHugCounters)).coerceAtLeast(0L)
+            json.optLong("hugCount", 0L).coerceAtLeast(0L)
         }
         val mergedLegacyHugs = maxOf(localLegacyHugs, remoteLegacyHugs)
 
@@ -686,6 +687,7 @@ class YandexDiskSyncEngine(
             return
         }
         val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
+        val remotePhotoName = sanitizeMediaName(data.optString("photoRemoteName").ifBlank { null })
         dao.upsertMemory(
             MemoryEntity(
                 id = id,
@@ -696,8 +698,12 @@ class YandexDiskSyncEngine(
                 title = data.optString("title"),
                 story = data.optString("story"),
                 epochDay = data.optLong("epochDay", 0L),
-                photoRemoteName = sanitizeMediaName(data.optString("photoRemoteName").ifBlank { null }),
-                localPhotoPath = if (remoteDeletedAt == null) local?.localPhotoPath else null,
+                photoRemoteName = remotePhotoName,
+                localPhotoPath = if (remoteDeletedAt == null && remotePhotoName == local?.photoRemoteName) {
+                    local.localPhotoPath
+                } else {
+                    null
+                },
                 revision = remoteRevision,
                 createdAt = data.optLong("createdAt", remoteUpdatedAt),
                 updatedAt = remoteUpdatedAt,
