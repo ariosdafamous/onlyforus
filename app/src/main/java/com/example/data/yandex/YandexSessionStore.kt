@@ -15,6 +15,8 @@ data class YandexSession(
     val login: String,
     val displayName: String,
     val accessToken: String,
+    val refreshToken: String? = null,
+    val expiresAtMs: Long = 0L,
 )
 
 class YandexSessionStore(context: Context) {
@@ -23,8 +25,13 @@ class YandexSessionStore(context: Context) {
 
     fun saveSession(session: YandexSession) {
         val encryptedToken = encrypt(session.accessToken)
+        val encryptedRefreshToken = session.refreshToken
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::encrypt)
         prefs.edit()
             .putString(KEY_TOKEN_ENC, encryptedToken)
+            .putString(KEY_REFRESH_TOKEN_ENC, encryptedRefreshToken)
+            .putLong(KEY_EXPIRES_AT_MS, session.expiresAtMs.coerceAtLeast(0L))
             .putString(KEY_USER_ID, session.userId)
             .putString(KEY_LOGIN, session.login)
             .putString(KEY_DISPLAY_NAME, session.displayName)
@@ -40,6 +47,9 @@ class YandexSessionStore(context: Context) {
             login = prefs.getString(KEY_LOGIN, "").orEmpty(),
             displayName = prefs.getString(KEY_DISPLAY_NAME, "").orEmpty(),
             accessToken = token,
+            // Older installations only have an access token. Keep those sessions readable.
+            refreshToken = prefs.getString(KEY_REFRESH_TOKEN_ENC, null)?.let(::decrypt),
+            expiresAtMs = prefs.getLong(KEY_EXPIRES_AT_MS, 0L),
         )
     }
 
@@ -76,6 +86,8 @@ class YandexSessionStore(context: Context) {
     fun clearSession() {
         prefs.edit()
             .remove(KEY_TOKEN_ENC)
+            .remove(KEY_REFRESH_TOKEN_ENC)
+            .remove(KEY_EXPIRES_AT_MS)
             .remove(KEY_USER_ID)
             .remove(KEY_LOGIN)
             .remove(KEY_DISPLAY_NAME)
@@ -128,6 +140,8 @@ class YandexSessionStore(context: Context) {
         private const val KEY_ALIAS = "onlyforus_yandex_token_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val KEY_TOKEN_ENC = "token_enc"
+        private const val KEY_REFRESH_TOKEN_ENC = "refresh_token_enc"
+        private const val KEY_EXPIRES_AT_MS = "expires_at_ms"
         private const val KEY_USER_ID = "user_id"
         private const val KEY_LOGIN = "login"
         private const val KEY_DISPLAY_NAME = "display_name"
