@@ -97,6 +97,7 @@ class YandexDiskSyncEngine(
 
                 // 2. Push local pending ops & photos first (append-only, safe concurrently)
                 currentStep = "pushPendingOps"
+                var pendingUploadFailure: Exception? = null
                 val pending = dao.getPendingOps(coupleId)
                 for (op in pending) {
                     try {
@@ -132,7 +133,8 @@ class YandexDiskSyncEngine(
                         throw e
                     } catch (e: Exception) {
                         dao.incrementRetry(op.opId)
-                        throw e
+                        if (pendingUploadFailure == null) pendingUploadFailure = e
+                        // Keep this item queued, but continue other uploads and remote pulls.
                     }
                 }
 
@@ -239,6 +241,10 @@ class YandexDiskSyncEngine(
                 }
 
                 sessionStore.setLastSyncedAt(System.currentTimeMillis())
+                pendingUploadFailure?.let {
+                    currentStep = "pendingUploadOpsPartialFailure"
+                    throw it
+                }
                 Result.success(Unit)
             } catch (e: CancellationException) {
                 throw e
@@ -469,7 +475,9 @@ class YandexDiskSyncEngine(
         val remoteLegacyHugs = if (json.has("legacyHugCount")) {
             json.optLong("legacyHugCount", 0L).coerceAtLeast(0L)
         } else {
-            (json.optLong("hugCount", 0L) - HugCounterState.total(mergedHugCounters)).coerceAtLeast(0L)
+            // Legacy clients cannot include CRDT counters in hugCount.
+            // Their entire aggregate is a legacy baseline.
+            json.optLong("hugCount", 0L).coerceAtLeast(0L)
         }
         val mergedLegacyHugs = maxOf(localLegacyHugs, remoteLegacyHugs)
 
@@ -597,7 +605,13 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
+        if (local != null && !remoteWins(
+                local.deletedAt, remoteDeletedAt,
+                local.updatedAt, local.revision, local.authorUid,
+                remoteUpdatedAt, remoteRevision, remoteAuthor,
+            )
+        ) {
             return
         }
         dao.upsertNote(
@@ -685,7 +699,6 @@ class YandexDiskSyncEngine(
         if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
             return
         }
-        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
         dao.upsertMemory(
             MemoryEntity(
                 id = id,
@@ -771,6 +784,8 @@ class YandexDiskSyncEngine(
     }
 
     private fun remoteWins(
+        localDeletedAt: Long?,
+        remoteDeletedAt: Long?,
         localUpdatedAt: Long,
         localRevision: Long,
         localAuthor: String,
@@ -778,6 +793,9 @@ class YandexDiskSyncEngine(
         remoteRevision: Long,
         remoteAuthor: String,
     ): Boolean {
+        // A tombstone must not lose solely because the deleting device clock is behind.
+        if (localDeletedAt == null && remoteDeletedAt != null) return true
+        if (localDeletedAt != null && remoteDeletedAt == null) return false
         if (remoteUpdatedAt != localUpdatedAt) return remoteUpdatedAt > localUpdatedAt
         if (remoteRevision != localRevision) return remoteRevision > localRevision
         return remoteAuthor >= localAuthor
