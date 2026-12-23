@@ -10,7 +10,7 @@ class YandexAccessTokenProvider(
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val refreshWindowMs: Long = 60_000L,
 ) {
-    private val refreshMutex = Mutex()
+    private val refreshMutex = processRefreshMutex
 
     suspend fun getAccessToken(): String? {
         val current = sessionStore.getSession() ?: return null
@@ -36,5 +36,10 @@ class YandexAccessTokenProvider(
             sessionStore.saveSession(refreshed)
             refreshed.accessToken
         }
+    }
+
+    private companion object {
+        // A single process-wide lock prevents parallel refreshes from separate repositories.
+        val processRefreshMutex = Mutex()
     }
 }
