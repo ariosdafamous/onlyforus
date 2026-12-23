@@ -118,6 +118,15 @@ class YandexDiskSyncEngine(
                             val currentPhotoPath = dao.getCoupleSpace(coupleId)?.homePhotoLocalPath
                             if (currentPhotoPath != op.photoLocalPath) runCatching { File(op.photoLocalPath).delete() }
                         }
+                        if (op.entityType == ENTITY_MEMORY && op.opType == "DELETE") {
+                            val deletedMemory = dao.getMemoryById(op.entityId)
+                            if (deletedMemory?.deletedAt != null) {
+                                deletedMemory.localPhotoPath?.let { path ->
+                                    runCatching { File(path).delete() }
+                                    dao.updateMemoryLocalPhoto(deletedMemory.id, null)
+                                }
+                            }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -603,6 +612,7 @@ class YandexDiskSyncEngine(
         if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
             return
         }
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
         dao.upsertMemory(
             MemoryEntity(
                 id = id,
@@ -614,13 +624,16 @@ class YandexDiskSyncEngine(
                 story = data.optString("story"),
                 epochDay = data.optLong("epochDay", 0L),
                 photoRemoteName = sanitizeMediaName(data.optString("photoRemoteName").ifBlank { null }),
-                localPhotoPath = local?.localPhotoPath,
+                localPhotoPath = if (remoteDeletedAt == null) local?.localPhotoPath else null,
                 revision = remoteRevision,
                 createdAt = data.optLong("createdAt", remoteUpdatedAt),
                 updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
+                deletedAt = remoteDeletedAt,
             ),
         )
+        if (remoteDeletedAt != null) {
+            local?.localPhotoPath?.let { path -> runCatching { File(path).delete() } }
+        }
     }
 
     private suspend fun mergeWishlistEvent(coupleId: String, data: JSONObject) {
