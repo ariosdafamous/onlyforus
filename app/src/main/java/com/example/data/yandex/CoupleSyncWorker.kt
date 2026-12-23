@@ -31,7 +31,8 @@ class CoupleSyncWorker(
         val coupleId = inputData.getString(KEY_COUPLE_ID)?.takeIf { it.isNotBlank() }
             ?: return Result.failure()
         val sessionStore = YandexSessionStore(applicationContext)
-        val session = sessionStore.getSession() ?: return Result.failure()
+        // Keep periodic work alive while the user reconnects Yandex.
+        val session = sessionStore.getSession() ?: return Result.success()
         val dao = OnlyForUsDatabase.getInstance(applicationContext).dao()
         val repository = CoupleRepository(
             appContext = applicationContext,
@@ -45,7 +46,12 @@ class CoupleSyncWorker(
             val result = repository.syncNow(coupleId)
             if (result.isFailure) {
                 val error = result.exceptionOrNull()
-                return if (isPermanentSyncFailure(error)) Result.failure() else Result.retry()
+                return if (isPermanentSyncFailure(error)) {
+                    // Success stops this one-time retry chain but keeps periodic work scheduled.
+                    Result.success()
+                } else {
+                    Result.retry()
+                }
             }
             if (dao.getPendingOpsCount(coupleId) == 0) {
                 // Give a concurrent UI edit a chance to enter the durable outbox
