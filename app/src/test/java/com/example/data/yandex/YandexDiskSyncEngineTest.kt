@@ -12,6 +12,9 @@ import com.example.data.local.OnlyForUsDao
 import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
 import com.example.data.local.WishlistItemEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import okio.Buffer
@@ -481,6 +484,43 @@ class YandexDiskSyncEngineTest {
             assertNull(deletedOnB.homePhotoLocalPath)
             assertEquals(deletedOnA.homePhotoRevision, deletedOnB.homePhotoRevision)
             assertEquals(2, remote.fileCount("$SHARED_ROOT/media"))
+        }
+    }
+
+    @Test
+    fun coupleRepository_concurrentHomePhotoChangesReceiveDistinctRevisionsAndConverge() = runBlocking {
+        withTwoRepositories { context, _, _, repositoryA, repositoryB, daoA, daoB, _ ->
+            val photoA = File(context.cacheDir, "concurrent-home-a-${System.nanoTime()}.jpg").apply {
+                writeBytes(ByteArray(8 * 1024 * 1024) { 0x31 })
+            }
+            val photoB = File(context.cacheDir, "concurrent-home-b-${System.nanoTime()}.jpg").apply {
+                writeBytes(ByteArray(8 * 1024 * 1024) { 0x52 })
+            }
+
+            val results = listOf(
+                async(Dispatchers.IO) {
+                    repositoryA.setHomePhoto(COUPLE_ID, Uri.fromFile(photoA))
+                },
+                async(Dispatchers.IO) {
+                    repositoryA.setHomePhoto(COUPLE_ID, Uri.fromFile(photoB))
+                },
+            ).awaitAll()
+
+            assertTrue(results.all { it.isSuccess })
+            val local = daoA.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(2L, local.homePhotoRevision)
+            assertEquals(2, daoA.getPendingOps(COUPLE_ID).size)
+
+            assertSyncSuccess("A publishes both concurrent photo changes", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives the final photo revision", repositoryB.syncNow(COUPLE_ID))
+
+            val remote = daoB.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(2L, remote.homePhotoRevision)
+            assertEquals(local.homePhotoRemoteName, remote.homePhotoRemoteName)
+            assertEquals(
+                File(local.homePhotoLocalPath!!).readBytes().toList(),
+                File(remote.homePhotoLocalPath!!).readBytes().toList(),
+            )
         }
     }
 
