@@ -14,6 +14,7 @@ import com.example.data.MoodType
 import com.example.data.Partner
 import com.example.data.WishlistPriority
 import com.example.data.local.CoupleSpaceEntity
+import com.example.data.local.LoveNoteEntity
 import com.example.data.local.OnlyForUsDao
 import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
@@ -80,6 +81,123 @@ class YandexDiskSyncEngineTest {
             assertEquals(2L, merged.legacyHugCount)
             assertEquals(1L, com.example.data.HugCounterState.count(merged.hugCountersJson, Partner.LYOVA))
             assertEquals(3L, merged.hugCount)
+        }
+    }
+
+    @Test
+    fun oldSnapshotLegacyBaselineIsNotReducedByLocalCrdtCounter() = runBlocking {
+        withFixture { context, dao, sessionStore ->
+            val counters = com.example.data.HugCounterState.increment("{}", Partner.LYOVA, "device-a")
+            dao.upsertCoupleSpace(couple().copy(
+                hugCountersJson = counters,
+                hugCount = 1L,
+                legacyHugCount = 0L,
+            ))
+            val snapshot = JSONObject().put("id", COUPLE_ID).put("hugCount", 5L).toString()
+            fun legacyHug(id: String, at: Long) = JSONObject().apply {
+                put("opId", id)
+                put("entityType", "HUG")
+                put("data", JSONObject().put("sender", Partner.LYOVA.name).put("lastHugAt", at))
+            }.toString()
+            sessionStore.setSharedFolderPath(SHARED_ROOT)
+            val remote = SharedFakeDiskApi(initialFiles = mapOf(
+                "$SHARED_ROOT/couple.json" to snapshot.toByteArray(),
+                "$SHARED_ROOT/changes/legacy-1.json" to legacyHug("legacy-1", 10L).toByteArray(),
+                "$SHARED_ROOT/changes/legacy-2.json" to legacyHug("legacy-2", 20L).toByteArray(),
+            ))
+            val result = engine(context, dao, sessionStore, remote).syncCoupleSpace(COUPLE_ID)
+            assertTrue("legacy baseline sync failed: ${result.exceptionOrNull()?.message}", result.isSuccess)
+            val merged = dao.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(5L, merged.legacyHugCount)
+            assertEquals(1L, com.example.data.HugCounterState.count(merged.hugCountersJson, Partner.LYOVA))
+            assertEquals(6L, merged.hugCount)
+        }
+    }
+
+    @Test
+    fun remoteTombstoneWinsWhenDeletingDeviceClockIsBehind() = runBlocking {
+        withFixture { context, dao, sessionStore ->
+            dao.upsertCoupleSpace(couple())
+            dao.upsertNote(LoveNoteEntity(
+                id = "clock-skew-note",
+                coupleId = COUPLE_ID,
+                authorUid = "owner",
+                author = "Лёва",
+                memberUidsCsv = "owner,partner",
+                title = "Старая заметка",
+                body = "",
+                category = "LOVE",
+                paperTint = "DEFAULT",
+                favorite = false,
+                revision = 2L,
+                createdAt = 1L,
+                updatedAt = 2_000L,
+                deletedAt = null,
+            ))
+            val tombstone = JSONObject().apply {
+                put("opId", "delete-clock-skew")
+                put("entityType", "NOTE")
+                put("data", JSONObject().apply {
+                    put("id", "clock-skew-note")
+                    put("authorUid", "owner")
+                    put("author", "Лёва")
+                    put("memberUids", JSONArray(listOf("owner", "partner")))
+                    put("title", "Старая заметка")
+                    put("body", "")
+                    put("category", "LOVE")
+                    put("paperTint", "DEFAULT")
+                    put("favorite", false)
+                    put("revision", 3L)
+                    put("createdAt", 1L)
+                    put("updatedAt", 1_500L)
+                    put("deletedAt", 1_500L)
+                })
+            }.toString()
+            sessionStore.setSharedFolderPath(SHARED_ROOT)
+            val remote = SharedFakeDiskApi(initialFiles = mapOf(
+                "$SHARED_ROOT/couple.json" to YandexDiskSyncEngine.serializeCoupleSnapshot(couple()).toByteArray(),
+                "$SHARED_ROOT/changes/delete-clock-skew.json" to tombstone.toByteArray(),
+            ))
+            val result = engine(context, dao, sessionStore, remote).syncCoupleSpace(COUPLE_ID)
+            assertTrue("tombstone sync failed: ${result.exceptionOrNull()?.message}", result.isSuccess)
+            assertEquals(1_500L, dao.getNoteById("clock-skew-note")?.deletedAt)
+            assertTrue(dao.isEventProcessed("delete-clock-skew"))
+        }
+    }
+
+    @Test
+    fun failedPhotoUploadDoesNotBlockPullingPartnerChanges() = runBlocking {
+        withFixture { context, dao, sessionStore ->
+            dao.upsertCoupleSpace(couple())
+            val queued = PendingSyncOpEntity(
+                opId = "missing-photo-op",
+                coupleId = COUPLE_ID,
+                entityType = "MEMORY",
+                entityId = "memory-queued",
+                opType = "CREATE",
+                payloadJson = """{"opId":"missing-photo-op","entityType":"MEMORY"}""",
+                photoLocalPath = "/missing/onlyforus-photo.jpg",
+                photoRemoteName = "onlyforus-photo.jpg",
+                createdAt = 100L,
+            )
+            dao.enqueueOp(queued)
+            val incoming = wishlistItem(
+                id = "partner-change-after-upload-failure",
+                authorUid = OWNER_B,
+                title = "Изменение партнёра",
+                revision = 1L,
+                updatedAt = 500L,
+            )
+            val remote = SharedFakeDiskApi(initialFiles = mapOf(
+                "$SHARED_ROOT/couple.json" to YandexDiskSyncEngine.serializeCoupleSnapshot(couple()).toByteArray(),
+                "$SHARED_ROOT/changes/partner-change.json" to wishlistEvent(incoming.toDoc(), "partner-change-op").toByteArray(),
+            )).apply { failUploads = true }
+            sessionStore.setSharedFolderPath(SHARED_ROOT)
+            val result = engine(context, dao, sessionStore, remote).syncCoupleSpace(COUPLE_ID)
+            assertTrue("failed upload should request retry", result.isFailure)
+            assertEquals("Изменение партнёра", dao.getWishlistItemById(incoming.id)?.title)
+            assertEquals(1, dao.getPendingOps(COUPLE_ID).single().retryCount)
+            assertFalse(dao.isEventProcessed(queued.opId))
         }
     }
 
