@@ -86,7 +86,7 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
-    fun oldSnapshotAggregateDoesNotDoubleCountKnownCrdtCounter() = runBlocking {
+    fun oldSnapshotBaselineIsNotReducedByLocalCrdtCounter() = runBlocking {
         withFixture { context, dao, sessionStore ->
             val counters = com.example.data.HugCounterState.increment("{}", Partner.LYOVA, "device-a")
             dao.upsertCoupleSpace(couple().copy(
@@ -109,9 +109,9 @@ class YandexDiskSyncEngineTest {
             val result = engine(context, dao, sessionStore, remote).syncCoupleSpace(COUPLE_ID)
             assertTrue("legacy baseline sync failed: ${result.exceptionOrNull()?.message}", result.isSuccess)
             val merged = dao.getCoupleSpace(COUPLE_ID)!!
-            assertEquals(4L, merged.legacyHugCount)
+            assertEquals(5L, merged.legacyHugCount)
             assertEquals(1L, com.example.data.HugCounterState.count(merged.hugCountersJson, Partner.LYOVA))
-            assertEquals(5L, merged.hugCount)
+            assertEquals(6L, merged.hugCount)
         }
     }
 
