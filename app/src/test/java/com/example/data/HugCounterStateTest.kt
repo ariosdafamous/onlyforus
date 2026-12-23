@@ -42,7 +42,6 @@ class HugCounterStateTest {
         assertEquals(2L, HugCounterState.count(twice, Partner.ULYASHA))
         assertEquals(2L, HugCounterState.total(twice))
     }
-}
 
     @Test
     fun separateSpaceMigrationPreservesBothPartnerDirections() {
@@ -55,3 +54,4 @@ class HugCounterStateTest {
         assertEquals(1L, HugCounterState.count(merged, Partner.ULYASHA))
         assertEquals(2L, HugCounterState.total(merged))
     }
+}
