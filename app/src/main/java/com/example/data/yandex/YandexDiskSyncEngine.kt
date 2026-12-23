@@ -471,11 +471,18 @@ class YandexDiskSyncEngine(
     }
 
     private suspend fun applyChangeEvent(coupleId: String, rawJson: String): Boolean {
-        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return true
-        val opId = json.optString("opId")
-        if (opId.isNotBlank() && dao.isEventProcessed(opId)) return true
+        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
+        val opId = json.optString("opId").takeIf { it.isNotBlank() } ?: return false
+        if (dao.isEventProcessed(opId)) return true
         val entityType = json.optString("entityType")
-        val data = json.optJSONObject("data") ?: return true
+        val data = json.optJSONObject("data") ?: return false
+
+        // Keep malformed or newer unsupported events unprocessed so a later app version
+        // or a repaired remote file can apply them instead of silently losing the change.
+        if (entityType !in SUPPORTED_ENTITY_TYPES) return false
+        if (entityType != ENTITY_COUPLE && entityType != ENTITY_HUG && data.optString("id").isBlank()) {
+            return false
+        }
 
         when (entityType) {
             ENTITY_COUPLE -> mergeCoupleEvent(coupleId, data)
@@ -487,9 +494,7 @@ class YandexDiskSyncEngine(
             ENTITY_WISHLIST -> mergeWishlistEvent(coupleId, data)
             ENTITY_GAME -> mergeGameEvent(coupleId, data)
         }
-        if (opId.isNotBlank()) {
-            dao.markEventProcessed(ProcessedEventEntity(opId, System.currentTimeMillis()))
-        }
+        dao.markEventProcessed(ProcessedEventEntity(opId, System.currentTimeMillis()))
         return true
     }
 
@@ -779,6 +784,16 @@ class YandexDiskSyncEngine(
         const val ENTITY_MEMORY = "MEMORY"
         const val ENTITY_WISHLIST = "WISHLIST"
         const val ENTITY_GAME = "GAME"
+        private val SUPPORTED_ENTITY_TYPES = setOf(
+            ENTITY_COUPLE,
+            ENTITY_HUG,
+            ENTITY_NOTE,
+            ENTITY_IDEA,
+            ENTITY_DATE,
+            ENTITY_MEMORY,
+            ENTITY_WISHLIST,
+            ENTITY_GAME,
+        )
 
         fun serializeCoupleSnapshot(entity: CoupleSpaceEntity): String = JSONObject().apply {
             put("id", entity.id)
