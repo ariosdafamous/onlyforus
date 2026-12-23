@@ -238,7 +238,7 @@ class CoupleBackupManager(
             }
 
             if (backupSchemaVersion == 6 && db.version == 7) {
-                migrateBackupSchema6To7(tables)
+                migrateBackupSchema6To7(tables, getTableColumns(db, "couple_spaces"))
             }
 
             val tablePayloads = mutableMapOf<String, JSONObject>()
@@ -447,7 +447,10 @@ class CoupleBackupManager(
      * store the physical SQLite column order, so append the same columns and
      * preserve the old aggregate as an unattributed legacy baseline.
      */
-    private fun migrateBackupSchema6To7(tables: JSONObject) {
+    private fun migrateBackupSchema6To7(
+        tables: JSONObject,
+        currentCoupleColumns: List<String>,
+    ) {
         val coupleSpace = tables.getJSONObject("couple_spaces")
         val columns = coupleSpace.getJSONArray("columns")
         val names = (0 until columns.length()).map { columns.getString(it) }
@@ -455,16 +458,34 @@ class CoupleBackupManager(
             "Структура резервной копии версии 6 не распознана."
         }
         val hugCountIndex = names.indexOf("hugCount")
-        columns.put("hugCountersJson")
-        columns.put("legacyHugCount")
+        val migratedNames = names + listOf("hugCountersJson", "legacyHugCount")
         val rows = coupleSpace.getJSONArray("rows")
+        val migratedRows = JSONArray()
         for (index in 0 until rows.length()) {
-            val row = rows.getJSONArray(index)
-            require(row.length() == names.size) { "Повреждена строка couple_spaces в резервной копии." }
-            val legacyCount = row.getLong(hugCountIndex).coerceAtLeast(0L)
-            row.put("{}")
-            row.put(legacyCount)
+            val oldRow = rows.getJSONArray(index)
+            require(oldRow.length() == names.size) { "Повреждена строка couple_spaces в резервной копии." }
+            val legacyCount = oldRow.getLong(hugCountIndex).coerceAtLeast(0L)
+            val migratedRow = JSONArray()
+            for (columnIndex in names.indices) migratedRow.put(oldRow.get(columnIndex))
+            migratedRow.put("{}")
+            migratedRow.put(legacyCount)
+            migratedRows.put(migratedRow)
         }
+
+        // New installs and upgraded installs can have different physical SQLite
+        // column orders. Normalize the archive to the target database's actual order.
+        val orderedIndices = currentCoupleColumns.map { name ->
+            migratedNames.indexOf(name).also { require(it >= 0) { "В резервной копии отсутствует столбец $name." } }
+        }
+        coupleSpace.put("columns", JSONArray(currentCoupleColumns))
+        val orderedRows = JSONArray()
+        for (rowIndex in 0 until migratedRows.length()) {
+            val migratedRow = migratedRows.getJSONArray(rowIndex)
+            val orderedRow = JSONArray()
+            orderedIndices.forEach { columnIndex -> orderedRow.put(migratedRow.get(columnIndex)) }
+            orderedRows.put(orderedRow)
+        }
+        coupleSpace.put("rows", orderedRows)
     }
 
     private fun getTableColumns(db: SupportSQLiteDatabase, table: String): List<String> =
