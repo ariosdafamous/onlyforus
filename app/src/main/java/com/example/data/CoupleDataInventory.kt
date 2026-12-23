@@ -15,6 +15,8 @@ data class CoupleDataInventory(
     val pendingOperations: Int,
     val pendingPhotoOperations: Int,
     val unavailableBackupPhotos: Int,
+    val attributedHugCount: Long,
+    val legacyHugCount: Long,
 ) {
     val totalRecords: Int
         get() = notes + ideas + specialDates + memories + wishlistItems + games
