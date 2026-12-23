@@ -113,7 +113,7 @@ class YandexDiskSyncEngine(
                             diskClient.uploadFile("$mediaDir/$safeName", localFile)
                         }
                         val fileName = "${op.createdAt}_${sanitizeSegment(op.opId)}.json"
-                        diskClient.uploadText("$changesDir/$fileName", op.payloadJson)
+                        diskClient.uploadTextImmutable("$changesDir/$fileName", op.payloadJson)
                         dao.markEventProcessed(ProcessedEventEntity(op.opId, System.currentTimeMillis()))
                         dao.deletePendingOp(op.opId)
                         if (op.entityType == ENTITY_COUPLE && !op.photoLocalPath.isNullOrBlank()) {
