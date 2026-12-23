@@ -33,7 +33,7 @@ class YandexOAuthClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build(),
-) {
+) : YandexTokenRefresher {
     private val appContext = context.applicationContext
     private val clientId: String by lazy {
         @Suppress("DEPRECATION")
@@ -116,7 +116,7 @@ class YandexOAuthClient(
             }
         }
 
-    suspend fun refreshToken(refreshToken: String): YandexOAuthTokens =
+    override suspend fun refreshToken(refreshToken: String): YandexOAuthTokens =
         withContext(Dispatchers.IO) {
             require(refreshToken.isNotBlank()) { "Не найден refresh-токен Яндекс OAuth" }
             // Yandex documents client_id/client_secret as additional parameters for refresh.
