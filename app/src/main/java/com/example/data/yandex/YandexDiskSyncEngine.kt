@@ -511,11 +511,13 @@ class YandexDiskSyncEngine(
         val local = dao.getCoupleSpace(coupleId) ?: return
         val sentAt = data.optLong("lastHugAt", 0L)
         val sender = data.optString("sender").ifBlank { local.lastHugBy }
-        val isNewer = sentAt >= local.lastHugAt
+        // The couple snapshot may already contain this hug's aggregate count. Only
+        // increment when the event is newer than the snapshot/local hug watermark.
+        val isNewHug = sentAt > local.lastHugAt
         dao.applyRemoteHug(
             local.copy(
-                hugCount = local.hugCount + 1L,
-                lastHugBy = if (isNewer) sender else local.lastHugBy,
+                hugCount = if (isNewHug) local.hugCount + 1L else local.hugCount,
+                lastHugBy = if (isNewHug) sender else local.lastHugBy,
                 lastHugAt = maxOf(local.lastHugAt, sentAt),
                 updatedAt = maxOf(local.updatedAt, sentAt),
             ),
