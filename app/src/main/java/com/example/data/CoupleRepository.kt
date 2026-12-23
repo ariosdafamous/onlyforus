@@ -240,16 +240,27 @@ class CoupleRepository(
             return Result.failure(IllegalArgumentException("Код должен состоять из 6–16 латинских букв и цифр"))
         }
         val existingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
-        if (existingCoupleId != null && !existingCoupleId.equals(code, ignoreCase = true)) {
+        val requestedFolder = runCatching {
+            YandexSessionStore.normalizeDiskFolderPath(folderPath)
+        }.getOrNull()
+        val currentFolder = sessionStore.getSharedFolderPath()
+        if (
+            existingCoupleId != null &&
+            (
+                !existingCoupleId.equals(code, ignoreCase = true) ||
+                    requestedFolder == null ||
+                    !requestedFolder.equals(currentFolder, ignoreCase = true)
+                )
+        ) {
             return Result.failure(
                 IllegalStateException(
-                    "У этого аккаунта уже подключено другое пространство. Переключение заблокировано, пока его данные и очередь синхронизации не перенесены безопасно.",
+                    "У этого аккаунта уже подключено пространство. Нельзя менять его код или папку, пока данные и очередь синхронизации не перенесены безопасно.",
                 ),
             )
         }
         return try {
             val now = System.currentTimeMillis()
-            var normalizedFolder = YandexSessionStore.normalizeDiskFolderPath(folderPath)
+            var normalizedFolder = requestedFolder ?: YandexSessionStore.normalizeDiskFolderPath(folderPath)
 
             // Yandex mounts an accepted shared folder into each account independently.
             // Try the entered path first, then locate the folder by the invite code.
