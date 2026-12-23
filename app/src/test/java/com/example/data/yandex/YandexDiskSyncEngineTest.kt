@@ -17,6 +17,7 @@ import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.OnlyForUsDao
 import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
+import com.example.data.local.ProcessedEventEntity
 import com.example.data.local.WishlistItemEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -142,6 +143,34 @@ class YandexDiskSyncEngineTest {
             assertTrue(daoA.isEventProcessed("000_malformed"))
             assertFalse(daoA.isEventProcessed("001_missing_data"))
             assertFalse(daoA.isEventProcessed("002_unknown_type"))
+        }
+    }
+
+    @Test
+    fun alreadyProcessedRemoteEvent_usesPayloadOpIdInsteadOfFileName() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val original = wishlistItem(
+                id = "processed-event-item",
+                authorUid = OWNER_B,
+                title = "Исходное значение",
+                revision = 1L,
+                updatedAt = 100L,
+            )
+            daoA.upsertWishlistItem(original)
+            daoA.markEventProcessed(ProcessedEventEntity("already-applied-op", 100L))
+
+            val replayed = original.copy(
+                title = "Не должно примениться повторно",
+                revision = 2L,
+                updatedAt = 200L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/000_different-file-key.json",
+                wishlistEvent(replayed.toDoc(), "already-applied-op").toByteArray(),
+            )
+
+            assertSyncSuccess("already processed event is skipped", repositoryA.syncNow(COUPLE_ID))
+            assertEquals("Исходное значение", daoA.getWishlistItemById(original.id)?.title)
         }
     }
 
