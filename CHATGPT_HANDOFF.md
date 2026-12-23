@@ -8,7 +8,7 @@
 ## PR #19 / текущий HEAD
 
 - Ветка: `test/yandex-sync-engine`
-- Последний проверенный кодовый HEAD: `c863476b4a2871bd885edfd1b684931b2fe5d432`
+- Последний проверенный кодовый HEAD: `207b7c9be3543ddf10be61bbdac53c70533fef0a`
 - Worktree: `/tmp/onlyforus-pr19`
 - Commits ночного спринта:
   - `fa457d12311665dc700b59635a05252f1bff3c56` — защитить restore media и доступ к фото пары
@@ -45,7 +45,10 @@
 
 ## Проверки
 
-- Run `51236952026` на `c863476b4a2871bd885edfd1b684931b2fe5d432`: `success`; `testDebugUnitTest`, `lintDebug`, `assembleDebug` прошли. Release signing/publish jobs были пропущены для PR branch.
+- Run `51238173017` на `207b7c9be3543ddf10be61bbdac53c70533fef0a`: `success`; `testDebugUnitTest`, `lintDebug`, `assembleDebug` прошли.
+- Всего 37 unit-тестов, 0 failures/errors/skips; `CoupleBackupManagerTest`: 5/5, `DatabaseMigrationTest`: прошёл (upgrade loop v1-v5, включая v4→v5→v6).
+- Release signing/publish jobs пропущены на PR branch как задумано.
+- PR-triggered run `51238187239` на том же SHA: `action_required`, jobs отсутствуют. PR check требует approval; manual workflow dispatch не обходит этот gate.
 - `testDebugUnitTest` включает `DatabaseMigrationTest.upgradesVersionsOneThroughFiveWithoutLosingLocalData`; цепочка v4→v5→v6 выполняется без изменений тела исторической v4→v5 миграции.
 - Локальный Gradle не запустился: AGP `9.1.1` отсутствует в кэше и `dl.google.com` не разрешается DNS.
 - GitHub Secret Scanning API отключён для репозитория (404); изменённые source diffs дополнительно проверены на credential patterns вручную.
@@ -64,4 +67,4 @@
 - Workflow совпадает с PR #19.
 - Workflow_dispatch run `51174973691` на `ccfdc554...` завершён `success`; unit tests, lint и assembleDebug прошли.
 - Состояние `release-signing` environment settings API пока не подтвердило protections (GET вернул 404 до первого trusted run). Не утверждать, что GitHub environment требует reviewer approval.
-- Запланирована отдельная trusted `release/**` validation ветка для signed APK; publish должен быть skipped, поскольку publish condition разрешает только push main.
+- Trusted push в одноразовую `release/ci-validation-pr19-207b7c9` получил `action_required` (`51239213636`), jobs не стартовали; временная ветка удалена. Signed APK/подпись exact SHA остаются неподтверждёнными до owner approval. Publish не запускался.
