@@ -606,126 +606,127 @@ class YandexDiskSyncEngine(
         val id = data.optString("id").ifBlank { return }
         val local = dao.getNoteById(id)
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
-        val remoteRevision = data.optLong("revision", 0L)
-        val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
-            return
-        }
-        dao.upsertNote(
-            LoveNoteEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                author = data.optString("author"),
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                body = data.optString("body"),
-                category = data.optString("category"),
-                paperTint = data.optString("paperTint"),
-                favorite = data.optBoolean("favorite", false),
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
-            ),
+        val remote = LoveNoteEntity(
+            id = id,
+            coupleId = coupleId,
+            authorUid = data.optString("authorUid"),
+            author = data.optString("author"),
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"),
+            body = data.optString("body"),
+            category = data.optString("category"),
+            paperTint = data.optString("paperTint"),
+            favorite = data.optBoolean("favorite", false),
+            revision = data.optLong("revision", 0L),
+            createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt,
+            deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
         )
+        if (local != null && !remoteWins(
+                local.updatedAt, local.revision, local.authorUid, local.deletedAt,
+                stableTieBreakKey(local.toDoc().copy(memberUids = local.toDoc().memberUids.sorted())),
+                remote.updatedAt, remote.revision, remote.authorUid, remote.deletedAt,
+                stableTieBreakKey(remote.toDoc().copy(memberUids = remote.toDoc().memberUids.sorted())),
+            )
+        ) return
+        dao.upsertNote(remote)
     }
 
-    private suspend fun mergeIdeaEvent(coupleId: String, data: JSONObject) {
+        private suspend fun mergeIdeaEvent(coupleId: String, data: JSONObject) {
         val id = data.optString("id").ifBlank { return }
         val local = dao.getIdeaById(id)
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
-        val remoteRevision = data.optLong("revision", 0L)
-        val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
-            return
-        }
-        dao.upsertIdea(
-            DateIdeaEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                author = data.optString("author"),
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                details = data.optString("details"),
-                category = data.optString("category"),
-                done = data.optBoolean("done", false),
-                favorite = data.optBoolean("favorite", false),
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
-            ),
+        val remote = DateIdeaEntity(
+            id = id,
+            coupleId = coupleId,
+            authorUid = data.optString("authorUid"),
+            author = data.optString("author"),
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"),
+            details = data.optString("details"),
+            category = data.optString("category"),
+            done = data.optBoolean("done", false),
+            favorite = data.optBoolean("favorite", false),
+            revision = data.optLong("revision", 0L),
+            createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt,
+            deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
         )
+        if (local != null && !remoteWins(
+                local.updatedAt, local.revision, local.authorUid, local.deletedAt,
+                stableTieBreakKey(local.toDoc().copy(memberUids = local.toDoc().memberUids.sorted())),
+                remote.updatedAt, remote.revision, remote.authorUid, remote.deletedAt,
+                stableTieBreakKey(remote.toDoc().copy(memberUids = remote.toDoc().memberUids.sorted())),
+            )
+        ) return
+        dao.upsertIdea(remote)
     }
 
-    private suspend fun mergeSpecialDateEvent(coupleId: String, data: JSONObject) {
+        private suspend fun mergeSpecialDateEvent(coupleId: String, data: JSONObject) {
         val id = data.optString("id").ifBlank { return }
         val local = dao.getSpecialDateById(id)
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
-        val remoteRevision = data.optLong("revision", 0L)
-        val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
-            return
-        }
-        dao.upsertSpecialDate(
-            SpecialDateEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                epochDay = data.optLong("epochDay", 0L),
-                repeatsYearly = data.optBoolean("repeatsYearly", true),
-                iconKey = data.optString("iconKey", "HEART"),
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
-            ),
+        val remote = SpecialDateEntity(
+            id = id,
+            coupleId = coupleId,
+            authorUid = data.optString("authorUid"),
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"),
+            epochDay = data.optLong("epochDay", 0L),
+            repeatsYearly = data.optBoolean("repeatsYearly", true),
+            iconKey = data.optString("iconKey", "HEART"),
+            revision = data.optLong("revision", 0L),
+            createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt,
+            deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
         )
+        if (local != null && !remoteWins(
+                local.updatedAt, local.revision, local.authorUid, local.deletedAt,
+                stableTieBreakKey(local.toDoc().copy(memberUids = local.toDoc().memberUids.sorted())),
+                remote.updatedAt, remote.revision, remote.authorUid, remote.deletedAt,
+                stableTieBreakKey(remote.toDoc().copy(memberUids = remote.toDoc().memberUids.sorted())),
+            )
+        ) return
+        dao.upsertSpecialDate(remote)
     }
 
-    private suspend fun mergeMemoryEvent(coupleId: String, data: JSONObject) {
+        private suspend fun mergeMemoryEvent(coupleId: String, data: JSONObject) {
         val id = data.optString("id").ifBlank { return }
         val local = dao.getMemoryById(id)
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
-        val remoteRevision = data.optLong("revision", 0L)
-        val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
-            return
-        }
         val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
-        val remotePhotoName = sanitizeMediaName(data.optString("photoRemoteName").ifBlank { null })
-        dao.upsertMemory(
-            MemoryEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                author = data.optString("author"),
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                story = data.optString("story"),
-                epochDay = data.optLong("epochDay", 0L),
-                photoRemoteName = remotePhotoName,
-                localPhotoPath = if (remoteDeletedAt == null && remotePhotoName == local?.photoRemoteName) {
-                    local.localPhotoPath
-                } else {
-                    null
-                },
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = remoteDeletedAt,
-            ),
+        val remote = MemoryEntity(
+            id = id,
+            coupleId = coupleId,
+            authorUid = data.optString("authorUid"),
+            author = data.optString("author"),
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"),
+            story = data.optString("story"),
+            epochDay = data.optLong("epochDay", 0L),
+            photoRemoteName = sanitizeMediaName(data.optString("photoRemoteName").ifBlank { null }),
+            localPhotoPath = if (remoteDeletedAt == null &&
+                sanitizeMediaName(data.optString("photoRemoteName").ifBlank { null }) == local?.photoRemoteName
+            ) local?.localPhotoPath else null,
+            revision = data.optLong("revision", 0L),
+            createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt,
+            deletedAt = remoteDeletedAt,
         )
+        if (local != null && !remoteWins(
+                local.updatedAt, local.revision, local.authorUid, local.deletedAt,
+                stableTieBreakKey(local.toDoc().copy(memberUids = local.toDoc().memberUids.sorted())),
+                remote.updatedAt, remote.revision, remote.authorUid, remote.deletedAt,
+                stableTieBreakKey(remote.toDoc().copy(memberUids = remote.toDoc().memberUids.sorted())),
+            )
+        ) return
+        dao.upsertMemory(remote)
         if (remoteDeletedAt != null) {
             local?.localPhotoPath?.let { path -> runCatching { File(path).delete() } }
         }
     }
 
-    private suspend fun mergeWishlistEvent(coupleId: String, data: JSONObject) {
+        private suspend fun mergeWishlistEvent(coupleId: String, data: JSONObject) {
         val id = data.optString("id").ifBlank { return }
         val local = dao.getWishlistItemById(id)
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
@@ -758,46 +759,58 @@ class YandexDiskSyncEngine(
         val id = data.optString("id").ifBlank { return }
         val local = dao.getGameById(id)
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
-        val remoteRevision = data.optLong("revision", 0L)
-        val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
-            return
-        }
-        dao.upsertGame(
-            GameEntity(
-                id = id,
-                coupleId = coupleId,
-                authorUid = remoteAuthor,
-                addedBy = data.optString("addedBy"),
-                memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
-                title = data.optString("title"),
-                platform = data.optString("platform"),
-                genre = data.optString("genre"),
-                coop = data.optBoolean("coop", true),
-                status = data.optString("status"),
-                rating = data.optInt("rating", 0).coerceIn(0, 5),
-                review = data.optString("review"),
-                completedAt = if (data.isNull("completedAt")) null else data.optLong("completedAt"),
-                revision = remoteRevision,
-                createdAt = data.optLong("createdAt", remoteUpdatedAt),
-                updatedAt = remoteUpdatedAt,
-                deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
-            ),
+        val remote = GameEntity(
+            id = id,
+            coupleId = coupleId,
+            authorUid = data.optString("authorUid"),
+            addedBy = data.optString("addedBy"),
+            memberUidsCsv = decodeArrayToCsv(data.optJSONArray("memberUids")),
+            title = data.optString("title"),
+            platform = data.optString("platform"),
+            genre = data.optString("genre"),
+            coop = data.optBoolean("coop", true),
+            status = data.optString("status"),
+            rating = data.optInt("rating", 0).coerceIn(0, 5),
+            review = data.optString("review"),
+            completedAt = if (data.isNull("completedAt")) null else data.optLong("completedAt"),
+            revision = data.optLong("revision", 0L),
+            createdAt = data.optLong("createdAt", remoteUpdatedAt),
+            updatedAt = remoteUpdatedAt,
+            deletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt"),
         )
+        if (local != null && !remoteWins(
+                local.updatedAt, local.revision, local.authorUid, local.deletedAt,
+                stableTieBreakKey(local.toDoc().copy(memberUids = local.toDoc().memberUids.sorted())),
+                remote.updatedAt, remote.revision, remote.authorUid, remote.deletedAt,
+                stableTieBreakKey(remote.toDoc().copy(memberUids = remote.toDoc().memberUids.sorted())),
+            )
+        ) return
+        dao.upsertGame(remote)
     }
 
-    private fun remoteWins(
+        private fun remoteWins(
         localUpdatedAt: Long,
         localRevision: Long,
         localAuthor: String,
+        localDeletedAt: Long?,
+        localTieBreakKey: String,
         remoteUpdatedAt: Long,
         remoteRevision: Long,
         remoteAuthor: String,
+        remoteDeletedAt: Long?,
+        remoteTieBreakKey: String,
     ): Boolean {
+        // A tombstone must beat an active copy even when device clocks differ.
+        if ((remoteDeletedAt != null) != (localDeletedAt != null)) return remoteDeletedAt != null
         if (remoteUpdatedAt != localUpdatedAt) return remoteUpdatedAt > localUpdatedAt
         if (remoteRevision != localRevision) return remoteRevision > localRevision
-        return remoteAuthor >= localAuthor
+        if (remoteAuthor != localAuthor) return remoteAuthor > localAuthor
+        // Devices belonging to one partner share authorUid. Compare canonical payloads
+        // so simultaneous edits with equal clocks/revisions converge on the same row.
+        return remoteTieBreakKey > localTieBreakKey
     }
+
+    private fun stableTieBreakKey(value: Any): String = value.toString()
 
     private fun wishlistRemoteWins(
         local: WishlistItemEntity,
