@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - fix/room-migration-schema-v5
+      - test/yandex-sync-engine
   push:
     branches:
       - main
