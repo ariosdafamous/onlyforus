@@ -98,6 +98,7 @@ class YandexDiskSyncEngine(
                 // 2. Push local pending ops & photos first (append-only, safe concurrently)
                 currentStep = "pushPendingOps"
                 val pending = dao.getPendingOps(coupleId)
+                var pendingPushFailure: Exception? = null
                 for (op in pending) {
                     try {
                         if (!op.photoRemoteName.isNullOrBlank()) {
@@ -132,12 +133,13 @@ class YandexDiskSyncEngine(
                         throw e
                     } catch (e: Exception) {
                         dao.incrementRetry(op.opId)
-                        throw e
+                        if (pendingPushFailure == null) pendingPushFailure = e
+                        Log.w(TAG, "Pending sync operation ${op.opId} remains queued; continuing with other changes", e)
                     }
                 }
 
-                // Apply the canonical snapshot only after local outbox entries have been
-                // published, so a failed pending photo upload cannot discard local state.
+                // A failed outbox item must not block pulling the partner's changes.
+                // Keep the canonical snapshot untouched until every local operation is published.
                 currentStep = "applyRemoteCoupleSnapshot"
                 applyRemoteCoupleSnapshot(coupleId, initialSnapshot)
 
@@ -197,8 +199,10 @@ class YandexDiskSyncEngine(
 
                 // 5. Refresh the metadata snapshot after legacy journal reconciliation.
                 currentStep = "uploadCoupleSnapshot"
-                dao.getCoupleSpace(coupleId)?.let { localCouple ->
-                    diskClient.uploadText(coupleFile, serializeCoupleSnapshot(localCouple))
+                if (pendingPushFailure == null) {
+                    dao.getCoupleSpace(coupleId)?.let { localCouple ->
+                        diskClient.uploadText(coupleFile, serializeCoupleSnapshot(localCouple))
+                    }
                 }
 
                 // 6. Download missing memory photos from Yandex Disk media/
@@ -238,6 +242,12 @@ class YandexDiskSyncEngine(
                     }
                 }
 
+                pendingPushFailure?.let { failure ->
+                    throw IllegalStateException(
+                        "Не удалось отправить часть локальных изменений. Они сохранены в очереди; входящие изменения получены.",
+                        failure,
+                    )
+                }
                 sessionStore.setLastSyncedAt(System.currentTimeMillis())
                 Result.success(Unit)
             } catch (e: CancellationException) {
