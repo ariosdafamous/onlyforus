@@ -274,7 +274,7 @@ class CoupleRepository(
             }
             // Commit the session folder only after remote initialization and the local
             // profile transaction both succeed. Failed setup must not redirect later syncs.
-            sessionStore.setSharedFolderPath(normalizedFolder)
+            withContext(Dispatchers.IO) { sessionStore.setSharedFolderPath(normalizedFolder) }
             enqueueBackgroundSync(code)
             syncNow(code)
             Result.success(code)
@@ -403,7 +403,7 @@ class CoupleRepository(
             }
             // Keep the previous session path until the invite and local transaction
             // have both been validated and committed.
-            sessionStore.setSharedFolderPath(normalizedFolder)
+            withContext(Dispatchers.IO) { sessionStore.setSharedFolderPath(normalizedFolder) }
             enqueueBackgroundSync(resolvedCoupleId)
             syncNow(resolvedCoupleId)
             Result.success(resolvedCoupleId)
