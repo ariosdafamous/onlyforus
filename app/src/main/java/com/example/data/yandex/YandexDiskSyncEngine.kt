@@ -497,12 +497,20 @@ class YandexDiskSyncEngine(
         val remoteHomePhotoRevision = json.optLong("homePhotoRevision", 0L).coerceAtLeast(0L)
         val remoteHomePhotoAuthorUid = json.optString("homePhotoAuthorUid")
             .ifBlank { json.optString("ownerUid") }
-        val useRemoteHomePhoto = local == null || compareHomePhotoVersion(
-            remoteHomePhotoRevision,
-            remoteHomePhotoAuthorUid,
-            local.homePhotoRevision,
-            local.homePhotoAuthorUid.ifBlank { local.ownerUid },
-        ) > 0
+        val homePhotoVersionOrder = if (local == null) {
+            1
+        } else {
+            compareHomePhotoVersion(
+                remoteHomePhotoRevision,
+                remoteHomePhotoAuthorUid,
+                local.homePhotoRevision,
+                local.homePhotoAuthorUid.ifBlank { local.ownerUid },
+            )
+        }
+        val remoteHomePhotoTieBreak = "${remoteHomePhotoName.orEmpty()}\u0000${json.optString("homePhotoDeletedAt")}"
+        val localHomePhotoTieBreak = "${local?.homePhotoRemoteName.orEmpty()}\u0000${local?.homePhotoDeletedAt?.toString().orEmpty()}"
+        val useRemoteHomePhoto = local == null || homePhotoVersionOrder > 0 ||
+            (homePhotoVersionOrder == 0 && remoteHomePhotoTieBreak > localHomePhotoTieBreak)
 
         val mergedHugCounters = HugCounterState.merge(
             local?.hugCountersJson ?: "{}",
@@ -513,8 +521,8 @@ class YandexDiskSyncEngine(
             ((local?.hugCount ?: 0L) - HugCounterState.total(local?.hugCountersJson ?: "{}")).coerceAtLeast(0L),
         )
         // A pre-1.0.9 client knows nothing about CRDT counters. Its aggregate
-        // hugCount therefore contains only legacy hugs, even when this device has
-        // already recorded newer CRDT hugs that the old client cannot see.
+        // hugCount is usable as a legacy baseline only before this install has
+        // CRDT hugs; afterward it may already include some replayed CRDT events.
         val remoteLegacyHugs = if (json.has("legacyHugCount")) {
             json.optLong("legacyHugCount", 0L).coerceAtLeast(0L)
         } else if (HugCounterState.total(local?.hugCountersJson ?: "{}") > 0L) {
