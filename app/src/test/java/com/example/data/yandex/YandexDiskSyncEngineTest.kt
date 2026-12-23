@@ -435,6 +435,45 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun deletingMemoryBeforeFirstSync_keepsPhotoUntilCreateAndDeleteEventsAreUploaded() = runBlocking {
+        withTwoRepositories { context, _, _, repositoryA, repositoryB, daoA, _, remote ->
+            val sourcePhoto = File(context.cacheDir, "memory-delete-${System.nanoTime()}.jpg").apply {
+                writeBytes(byteArrayOf(10, 20, 30, 40, 50))
+            }
+            assertTrue(
+                repositoryA.addMemory(
+                    coupleId = COUPLE_ID,
+                    memberUids = listOf(OWNER_A, OWNER_B),
+                    author = Partner.LYOVA,
+                    title = "Удалённое до синхронизации",
+                    story = "Проверка очереди",
+                    epochDay = 20_000L,
+                    photoUri = Uri.fromFile(sourcePhoto),
+                ).isSuccess,
+            )
+
+            val created = daoA.getActiveMemories(COUPLE_ID).single()
+            val createOp = daoA.getPendingOps(COUPLE_ID).single()
+            val queuedPhoto = File(requireNotNull(createOp.photoLocalPath))
+            assertTrue(queuedPhoto.isFile)
+
+            assertTrue(repositoryA.deleteMemory(COUPLE_ID, created.id).isSuccess)
+            assertTrue(
+                "The queued CREATE must retain its photo until it is uploaded",
+                queuedPhoto.isFile,
+            )
+            assertEquals(2, daoA.getPendingOps(COUPLE_ID).size)
+
+            assertSyncSuccess("A uploads CREATE then DELETE", repositoryA.syncNow(COUPLE_ID))
+            assertTrue(daoA.getPendingOps(COUPLE_ID).isEmpty())
+            assertFalse("Deleted memory photo should be cleaned after DELETE upload", queuedPhoto.exists())
+            assertTrue(repositoryA.observeMemories(COUPLE_ID).first().isEmpty())
+            assertTrue(repositoryB.observeMemories(COUPLE_ID).first().isEmpty())
+            assertEquals(2, remote.fileCount("$SHARED_ROOT/changes"))
+        }
+    }
+
+    @Test
     fun coupleRepositories_syncHomePhotoReplaceDeleteAndRetryEndToEnd() = runBlocking {
         withTwoRepositories { context, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
             val firstPhoto = File(context.cacheDir, "home-a-${System.nanoTime()}.jpg").apply {
