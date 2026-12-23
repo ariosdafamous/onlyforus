@@ -291,7 +291,7 @@ class YandexDiskClientTest {
     fun uploadTextImmutable_unexpectedSuccessfulStatusDoesNotAcknowledgeEvent() = runBlocking {
         val fake = FakeHttpClient(
             response(200, """{"href":"https://uploader.yandex.net/upload/event"}"""),
-            response(204, ""),
+            response(200, ""),
         )
 
         val error = runCatching {
