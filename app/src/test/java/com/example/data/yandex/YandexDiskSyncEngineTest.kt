@@ -51,7 +51,7 @@ import java.io.File
 class YandexDiskSyncEngineTest {
 
     @Test
-    fun legacyCoupleSnapshotDoesNotDoubleCountKnownPerPartnerHugs() = runBlocking {
+    fun oldSnapshotAggregateIsPreservedAsLegacyBaselineAlongsideLocalCrdtCounter() = runBlocking {
         withFixture { context, dao, sessionStore ->
             val counters = com.example.data.HugCounterState.increment(
                 "{}",
@@ -66,7 +66,8 @@ class YandexDiskSyncEngineTest {
                 ),
             )
             // Exercise the public sync flow with a snapshot written by an older client.
-            // An older client can carry forward the aggregate from a newer snapshot.
+            // Without legacyHugCount, the old aggregate is ambiguous. Preserve it
+            // as a complete legacy baseline rather than guessing which CRDT hugs it contains.
             val oldSnapshot = JSONObject()
                 .put("id", COUPLE_ID)
                 .put("hugCount", 3L)
@@ -79,9 +80,9 @@ class YandexDiskSyncEngineTest {
             assertTrue("legacy snapshot sync failed: ${syncResult.exceptionOrNull()?.message}", syncResult.isSuccess)
 
             val merged = dao.getCoupleSpace(COUPLE_ID)!!
-            assertEquals(2L, merged.legacyHugCount)
+            assertEquals(3L, merged.legacyHugCount)
             assertEquals(1L, com.example.data.HugCounterState.count(merged.hugCountersJson, Partner.LYOVA))
-            assertEquals(3L, merged.hugCount)
+            assertEquals(4L, merged.hugCount)
         }
     }
 
