@@ -436,19 +436,57 @@ class YandexDiskSyncEngine(
         }.joinToString(",")
 
         val remoteStartUpdated = json.optLong("startDateUpdatedAt", 0L)
-        val useRemoteStart = local == null || remoteStartUpdated > local.startDateUpdatedAt
+        val remoteStartValue = if (json.isNull("startDateEpochDay")) "" else json.optLong("startDateEpochDay").toString()
+        val useRemoteStart = local == null || remoteFieldWins(
+            remoteStartUpdated,
+            local.startDateUpdatedAt,
+            remoteStartValue,
+            local.startDateEpochDay?.toString().orEmpty(),
+        )
         val remoteLyovaUpdated = json.optLong("lyovaMoodUpdatedAt", 0L)
-        val useRemoteLyova = local == null || remoteLyovaUpdated > local.lyovaMoodUpdatedAt
+        val remoteLyovaMood = json.optString("lyovaMood").ifBlank { null }
+        val remoteLyovaStatus = json.optString("lyovaStatus")
+        val useRemoteLyova = local == null || remoteFieldWins(
+            remoteLyovaUpdated,
+            local.lyovaMoodUpdatedAt,
+            "${remoteLyovaMood.orEmpty()}\u0000$remoteLyovaStatus",
+            "${local.lyovaMood.orEmpty()}\u0000${local.lyovaStatus}",
+        )
         val remoteUlyashaUpdated = json.optLong("ulyashaMoodUpdatedAt", 0L)
-        val useRemoteUlyasha = local == null || remoteUlyashaUpdated > local.ulyashaMoodUpdatedAt
+        val remoteUlyashaMood = json.optString("ulyashaMood").ifBlank { null }
+        val remoteUlyashaStatus = json.optString("ulyashaStatus")
+        val useRemoteUlyasha = local == null || remoteFieldWins(
+            remoteUlyashaUpdated,
+            local.ulyashaMoodUpdatedAt,
+            "${remoteUlyashaMood.orEmpty()}\u0000$remoteUlyashaStatus",
+            "${local.ulyashaMood.orEmpty()}\u0000${local.ulyashaStatus}",
+        )
 
         val remoteHelpPingAt = json.optLong("helpPingAt", 0L)
-        val useRemoteHelpPing = local == null || remoteHelpPingAt > local.helpPingAt
+        val remoteHelpPingKey = "${json.optString("helpPingMessage")}\u0000${json.optString("helpPingError")}"
+        val useRemoteHelpPing = local == null || remoteFieldWins(
+            remoteHelpPingAt,
+            local.helpPingAt,
+            remoteHelpPingKey,
+            "${local.helpPingMessage}\u0000${local.helpPingError}",
+        )
 
         val remoteLyovaAvatarUpdatedAt = json.optLong("lyovaAvatarUpdatedAt", 0L)
-        val useRemoteLyovaAvatar = local == null || remoteLyovaAvatarUpdatedAt > local.lyovaAvatarUpdatedAt
+        val remoteLyovaAvatar = PartnerAvatars.sanitizeKey(json.optString("lyovaAvatarKey"))
+        val useRemoteLyovaAvatar = local == null || remoteFieldWins(
+            remoteLyovaAvatarUpdatedAt,
+            local.lyovaAvatarUpdatedAt,
+            remoteLyovaAvatar,
+            local.lyovaAvatarKey,
+        )
         val remoteUlyashaAvatarUpdatedAt = json.optLong("ulyashaAvatarUpdatedAt", 0L)
-        val useRemoteUlyashaAvatar = local == null || remoteUlyashaAvatarUpdatedAt > local.ulyashaAvatarUpdatedAt
+        val remoteUlyashaAvatar = PartnerAvatars.sanitizeKey(json.optString("ulyashaAvatarKey"))
+        val useRemoteUlyashaAvatar = local == null || remoteFieldWins(
+            remoteUlyashaAvatarUpdatedAt,
+            local.ulyashaAvatarUpdatedAt,
+            remoteUlyashaAvatar,
+            local.ulyashaAvatarKey,
+        )
 
         val remoteHomePhotoName = if (json.isNull("homePhotoRemoteName")) {
             null
@@ -501,11 +539,11 @@ class YandexDiskSyncEngine(
                 local.startDateEpochDay
             },
             startDateUpdatedAt = if (useRemoteStart) remoteStartUpdated else local.startDateUpdatedAt,
-            lyovaMood = if (useRemoteLyova) json.optString("lyovaMood").ifBlank { null } else local.lyovaMood,
-            lyovaStatus = if (useRemoteLyova) json.optString("lyovaStatus") else local.lyovaStatus,
+            lyovaMood = if (useRemoteLyova) remoteLyovaMood else local.lyovaMood,
+            lyovaStatus = if (useRemoteLyova) remoteLyovaStatus else local.lyovaStatus,
             lyovaMoodUpdatedAt = if (useRemoteLyova) remoteLyovaUpdated else local.lyovaMoodUpdatedAt,
-            ulyashaMood = if (useRemoteUlyasha) json.optString("ulyashaMood").ifBlank { null } else local.ulyashaMood,
-            ulyashaStatus = if (useRemoteUlyasha) json.optString("ulyashaStatus") else local.ulyashaStatus,
+            ulyashaMood = if (useRemoteUlyasha) remoteUlyashaMood else local.ulyashaMood,
+            ulyashaStatus = if (useRemoteUlyasha) remoteUlyashaStatus else local.ulyashaStatus,
             ulyashaMoodUpdatedAt = if (useRemoteUlyasha) remoteUlyashaUpdated else local.ulyashaMoodUpdatedAt,
             hugCountersJson = mergedHugCounters,
             legacyHugCount = mergedLegacyHugs,
@@ -520,9 +558,9 @@ class YandexDiskSyncEngine(
             helpPingMessage = if (useRemoteHelpPing) json.optString("helpPingMessage") else local.helpPingMessage,
             helpPingError = if (useRemoteHelpPing) json.optString("helpPingError") else local.helpPingError,
             helpPingSeenAt = maxOf(local?.helpPingSeenAt ?: 0L, json.optLong("helpPingSeenAt", 0L)),
-            lyovaAvatarKey = if (useRemoteLyovaAvatar) PartnerAvatars.sanitizeKey(json.optString("lyovaAvatarKey")) else local.lyovaAvatarKey,
+            lyovaAvatarKey = if (useRemoteLyovaAvatar) remoteLyovaAvatar else local.lyovaAvatarKey,
             lyovaAvatarUpdatedAt = if (useRemoteLyovaAvatar) remoteLyovaAvatarUpdatedAt else local.lyovaAvatarUpdatedAt,
-            ulyashaAvatarKey = if (useRemoteUlyashaAvatar) PartnerAvatars.sanitizeKey(json.optString("ulyashaAvatarKey")) else local.ulyashaAvatarKey,
+            ulyashaAvatarKey = if (useRemoteUlyashaAvatar) remoteUlyashaAvatar else local.ulyashaAvatarKey,
             ulyashaAvatarUpdatedAt = if (useRemoteUlyashaAvatar) remoteUlyashaAvatarUpdatedAt else local.ulyashaAvatarUpdatedAt,
             homePhotoRemoteName = if (useRemoteHomePhoto) remoteHomePhotoName else local?.homePhotoRemoteName,
             homePhotoLocalPath = if (useRemoteHomePhoto) {
@@ -841,6 +879,15 @@ class YandexDiskSyncEngine(
             item.purchased.toString(),
             item.deletedAt?.toString().orEmpty(),
         ).joinToString("\u0000")
+
+    private fun remoteFieldWins(
+        remoteUpdatedAt: Long,
+        localUpdatedAt: Long,
+        remoteValueKey: String,
+        localValueKey: String,
+    ): Boolean =
+        remoteUpdatedAt > localUpdatedAt ||
+            (remoteUpdatedAt == localUpdatedAt && remoteValueKey > localValueKey)
 
     private fun compareHomePhotoVersion(
         firstRevision: Long,
