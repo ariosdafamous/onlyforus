@@ -497,6 +497,8 @@ class YandexDiskSyncEngine(
         val remoteHomePhotoRevision = json.optLong("homePhotoRevision", 0L).coerceAtLeast(0L)
         val remoteHomePhotoAuthorUid = json.optString("homePhotoAuthorUid")
             .ifBlank { json.optString("ownerUid") }
+        val remoteHomePhotoDeletedAt = if (json.isNull("homePhotoDeletedAt")) null else json.optLong("homePhotoDeletedAt")
+        val localHomePhotoDeletedAt = local?.homePhotoDeletedAt
         val homePhotoVersionOrder = if (local == null) {
             1
         } else {
@@ -507,10 +509,13 @@ class YandexDiskSyncEngine(
                 local.homePhotoAuthorUid.ifBlank { local.ownerUid },
             )
         }
-        val remoteHomePhotoTieBreak = "${remoteHomePhotoName.orEmpty()}\u0000${json.optString("homePhotoDeletedAt")}"
-        val localHomePhotoTieBreak = "${local?.homePhotoRemoteName.orEmpty()}\u0000${local?.homePhotoDeletedAt?.toString().orEmpty()}"
-        val useRemoteHomePhoto = local == null || homePhotoVersionOrder > 0 ||
-            (homePhotoVersionOrder == 0 && remoteHomePhotoTieBreak > localHomePhotoTieBreak)
+        val remoteHomePhotoTieBreak = remoteHomePhotoName.orEmpty()
+        val localHomePhotoTieBreak = local?.homePhotoRemoteName.orEmpty()
+        val useRemoteHomePhoto = local == null ||
+            ((remoteHomePhotoDeletedAt != null) != (localHomePhotoDeletedAt != null) && remoteHomePhotoDeletedAt != null) ||
+            ((remoteHomePhotoDeletedAt != null) == (localHomePhotoDeletedAt != null) &&
+                (homePhotoVersionOrder > 0 ||
+                    (homePhotoVersionOrder == 0 && remoteHomePhotoTieBreak > localHomePhotoTieBreak)))
 
         val mergedHugCounters = HugCounterState.merge(
             local?.hugCountersJson ?: "{}",
@@ -579,9 +584,7 @@ class YandexDiskSyncEngine(
             } else local?.homePhotoUpdatedAt ?: 0L,
             homePhotoRevision = if (useRemoteHomePhoto) remoteHomePhotoRevision else local?.homePhotoRevision ?: 0L,
             homePhotoAuthorUid = if (useRemoteHomePhoto) remoteHomePhotoAuthorUid else local?.homePhotoAuthorUid.orEmpty(),
-            homePhotoDeletedAt = if (useRemoteHomePhoto) {
-                if (json.isNull("homePhotoDeletedAt")) null else json.optLong("homePhotoDeletedAt")
-            } else local?.homePhotoDeletedAt,
+            homePhotoDeletedAt = if (useRemoteHomePhoto) remoteHomePhotoDeletedAt else local?.homePhotoDeletedAt,
             revision = maxOf(local?.revision ?: 0L, json.optLong("revision", 0L)),
             createdAt = minPositive(local?.createdAt ?: 0L, json.optLong("createdAt", 0L)),
             updatedAt = maxOf(local?.updatedAt ?: 0L, json.optLong("updatedAt", 0L)),
