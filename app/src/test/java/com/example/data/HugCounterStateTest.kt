@@ -43,3 +43,15 @@ class HugCounterStateTest {
         assertEquals(2L, HugCounterState.total(twice))
     }
 }
+
+    @Test
+    fun separateSpaceMigrationPreservesBothPartnerDirections() {
+        val target = HugCounterState.increment("{}", Partner.LYOVA, "shared-device")
+        val source = HugCounterState.increment("{}", Partner.ULYASHA, "shared-device")
+
+        val merged = HugCounterState.mergeFromSeparateSpace(target, source, "ulyasha-old-space")
+
+        assertEquals(1L, HugCounterState.count(merged, Partner.LYOVA))
+        assertEquals(1L, HugCounterState.count(merged, Partner.ULYASHA))
+        assertEquals(2L, HugCounterState.total(merged))
+    }
