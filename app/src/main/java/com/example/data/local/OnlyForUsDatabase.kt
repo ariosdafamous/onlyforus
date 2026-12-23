@@ -20,7 +20,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PendingSyncOpEntity::class,
         ProcessedEventEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class OnlyForUsDatabase : RoomDatabase() {
@@ -189,6 +189,15 @@ abstract class OnlyForUsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `hugCountersJson` TEXT NOT NULL DEFAULT '{}'")
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `legacyHugCount` INTEGER NOT NULL DEFAULT 0")
+                // Existing aggregate counts cannot be reliably attributed to either partner.
+                db.execSQL("UPDATE `couple_spaces` SET `legacyHugCount` = `hugCount`")
+            }
+        }
+
         fun getInstance(context: Context): OnlyForUsDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -196,7 +205,7 @@ abstract class OnlyForUsDatabase : RoomDatabase() {
                     OnlyForUsDatabase::class.java,
                     "onlyforus.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build()
                     .also { instance = it }
             }

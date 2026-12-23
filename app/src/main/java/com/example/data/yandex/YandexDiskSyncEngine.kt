@@ -3,6 +3,7 @@ package com.example.data.yandex
 import android.content.Context
 import android.util.Log
 import com.example.data.OperationType
+import com.example.data.HugCounterState
 import com.example.data.PartnerAvatars
 import com.example.data.friendlyNetworkError
 import com.example.data.local.CoupleSpaceEntity
@@ -418,6 +419,23 @@ class YandexDiskSyncEngine(
             local.homePhotoAuthorUid.ifBlank { local.ownerUid },
         ) > 0
 
+        val mergedHugCounters = HugCounterState.merge(
+            local?.hugCountersJson ?: "{}",
+            json.optString("hugCountersJson", "{}"),
+        )
+        val localLegacyHugs = maxOf(
+            local?.legacyHugCount ?: 0L,
+            ((local?.hugCount ?: 0L) - HugCounterState.total(local?.hugCountersJson ?: "{}")).coerceAtLeast(0L),
+        )
+        // Older app versions only publish hugCount. Subtract counters already
+        // represented by the merged CRDT state before treating the remainder as legacy.
+        val remoteLegacyHugs = if (json.has("legacyHugCount")) {
+            json.optLong("legacyHugCount", 0L).coerceAtLeast(0L)
+        } else {
+            (json.optLong("hugCount", 0L) - HugCounterState.total(mergedHugCounters)).coerceAtLeast(0L)
+        }
+        val mergedLegacyHugs = maxOf(localLegacyHugs, remoteLegacyHugs)
+
         val merged = CoupleSpaceEntity(
             id = coupleId,
             ownerUid = local?.ownerUid?.ifBlank { json.optString("ownerUid") }
@@ -435,7 +453,9 @@ class YandexDiskSyncEngine(
             ulyashaMood = if (useRemoteUlyasha) json.optString("ulyashaMood").ifBlank { null } else local.ulyashaMood,
             ulyashaStatus = if (useRemoteUlyasha) json.optString("ulyashaStatus") else local.ulyashaStatus,
             ulyashaMoodUpdatedAt = if (useRemoteUlyasha) remoteUlyashaUpdated else local.ulyashaMoodUpdatedAt,
-            hugCount = maxOf(local?.hugCount ?: 0L, json.optLong("hugCount", 0L)),
+            hugCountersJson = mergedHugCounters,
+            legacyHugCount = mergedLegacyHugs,
+            hugCount = mergedLegacyHugs + HugCounterState.total(mergedHugCounters),
             lastHugBy = if (json.optLong("lastHugAt", 0L) >= (local?.lastHugAt ?: 0L)) {
                 json.optString("lastHugBy").ifBlank { local?.lastHugBy }
             } else {
@@ -512,13 +532,25 @@ class YandexDiskSyncEngine(
         val local = dao.getCoupleSpace(coupleId) ?: return false
         val sentAt = data.optLong("lastHugAt", 0L)
         val sender = data.optString("sender").ifBlank { local.lastHugBy }
-        // The couple snapshot may already contain this hug's aggregate count. Only
-        // increment when the event is newer than the snapshot/local hug watermark.
-        val isNewHug = sentAt > local.lastHugAt
+        val hasCounterState = data.has("hugCountersJson")
+        val mergedCounters = HugCounterState.merge(
+            local.hugCountersJson,
+            data.optString("hugCountersJson", "{}"),
+        )
+        // Legacy events have no CRDT counter snapshot. Their unique opId is
+        // the deduplication key, so count every unseen event even when device
+        // clocks are skewed or events arrive out of timestamp order.
+        val legacyCount = if (hasCounterState) {
+            local.legacyHugCount
+        } else {
+            local.legacyHugCount + 1L
+        }
         dao.applyRemoteHug(
             local.copy(
-                hugCount = if (isNewHug) local.hugCount + 1L else local.hugCount,
-                lastHugBy = if (isNewHug) sender else local.lastHugBy,
+                hugCountersJson = mergedCounters,
+                legacyHugCount = legacyCount,
+                hugCount = legacyCount + HugCounterState.total(mergedCounters),
+                lastHugBy = if (sentAt >= local.lastHugAt) sender else local.lastHugBy,
                 lastHugAt = maxOf(local.lastHugAt, sentAt),
                 updatedAt = maxOf(local.updatedAt, sentAt),
             ),
@@ -813,6 +845,8 @@ class YandexDiskSyncEngine(
             put("ulyashaStatus", entity.ulyashaStatus)
             put("ulyashaMoodUpdatedAt", entity.ulyashaMoodUpdatedAt)
             put("hugCount", entity.hugCount)
+            put("hugCountersJson", entity.hugCountersJson)
+            put("legacyHugCount", entity.legacyHugCount)
             if (entity.lastHugBy == null) put("lastHugBy", JSONObject.NULL) else put("lastHugBy", entity.lastHugBy)
             put("lastHugAt", entity.lastHugAt)
             put("helpPingAt", entity.helpPingAt)

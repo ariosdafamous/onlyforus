@@ -25,6 +25,8 @@ data class CoupleSpaceDoc(
     val hugCount: Long = 0L,
     val lastHugBy: String? = null,
     val lastHugAt: Long = 0L,
+    val hugCountersJson: String = "{}",
+    val legacyHugCount: Long = hugCount,
     val helpPingAt: Long = 0L,
     val helpPingMessage: String = "",
     val helpPingError: String = "",

@@ -489,26 +489,44 @@ class CoupleRepository(
         Result.failure(e)
     }
 
+    private fun getHugDeviceId(): String {
+        val preferences = appContext.getSharedPreferences("onlyforus_device", Context.MODE_PRIVATE)
+        val existing = preferences.getString("hug_device_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val androidId = android.provider.Settings.Secure.getString(
+            appContext.contentResolver,
+            android.provider.Settings.Secure.ANDROID_ID,
+        )?.takeIf { it.isNotBlank() }
+        val created = androidId ?: UUID.randomUUID().toString()
+        preferences.edit().putString("hug_device_id", created).apply()
+        return created
+    }
+
     suspend fun sendHug(coupleId: String, sender: Partner): Result<Unit> = try {
         val now = System.currentTimeMillis()
-        val current = dao.getCoupleSpace(coupleId) ?: return Result.failure(IllegalStateException("Пара не найдена"))
         val opId = "hug_${UUID.randomUUID()}"
-        val updated = current.copy(
-            hugCount = current.hugCount + 1L,
-            lastHugBy = sender.name,
-            lastHugAt = now,
-            revision = current.revision + 1L,
-            updatedAt = now,
-        )
-        val payload = JSONObject().apply {
-            put("opId", opId)
-            put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
-            put("data", JSONObject().apply {
-                put("sender", sender.name)
-                put("lastHugAt", now)
-            })
-        }.toString()
+        val deviceId = getHugDeviceId()
         database.withTransaction {
+            val current = dao.getCoupleSpace(coupleId)
+                ?: return@withTransaction false
+            val counters = HugCounterState.increment(current.hugCountersJson, sender, deviceId)
+            val updated = current.copy(
+                hugCountersJson = counters,
+                hugCount = current.legacyHugCount + HugCounterState.total(counters),
+                lastHugBy = sender.name,
+                lastHugAt = now,
+                revision = current.revision + 1L,
+                updatedAt = now,
+            )
+            val payload = JSONObject().apply {
+                put("opId", opId)
+                put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
+                put("data", JSONObject().apply {
+                    put("sender", sender.name)
+                    put("lastHugAt", now)
+                    put("hugCountersJson", counters)
+                })
+            }.toString()
             dao.upsertCoupleSpace(updated)
             dao.markEventProcessed(ProcessedEventEntity(opId, now))
             dao.enqueueOp(
@@ -522,6 +540,9 @@ class CoupleRepository(
                     createdAt = now,
                 ),
             )
+            true
+        }.also { applied ->
+            if (!applied) throw IllegalStateException("Пара не найдена")
         }
         Result.success(Unit)
     } catch (e: CancellationException) {
