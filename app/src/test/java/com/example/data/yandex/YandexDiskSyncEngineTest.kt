@@ -10,6 +10,7 @@ import com.example.data.GameStatus
 import com.example.data.IdeaCategory
 import com.example.data.NoteCategory
 import com.example.data.NotePaperTint
+import com.example.data.MoodType
 import com.example.data.Partner
 import com.example.data.WishlistPriority
 import com.example.data.local.CoupleSpaceEntity
@@ -141,6 +142,36 @@ class YandexDiskSyncEngineTest {
             assertTrue(daoA.isEventProcessed("000_malformed"))
             assertFalse(daoA.isEventProcessed("001_missing_data"))
             assertFalse(daoA.isEventProcessed("002_unknown_type"))
+        }
+    }
+
+    @Test
+    fun coupleProfileMoodAndHug_syncBetweenTwoIndependentRoomDatabases() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, _, daoB, _ ->
+            assertSyncSuccess(
+                "A updates shared avatar",
+                repositoryA.setPartnerAvatar(COUPLE_ID, Partner.LYOVA, "cat"),
+            )
+            assertSyncSuccess(
+                "A updates shared mood",
+                repositoryA.updateMood(COUPLE_ID, Partner.LYOVA, MoodType.HAPPY, "Сегодня хороший день"),
+            )
+            assertSyncSuccess("A publishes profile and mood", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives profile and mood", repositoryB.syncNow(COUPLE_ID))
+
+            val afterProfile = daoB.getCoupleSpace(COUPLE_ID)
+            assertEquals("cat", afterProfile?.lyovaAvatarKey)
+            assertEquals(MoodType.HAPPY.name, afterProfile?.lyovaMood)
+            assertEquals("Сегодня хороший день", afterProfile?.lyovaStatus)
+
+            assertSyncSuccess("A sends hug", repositoryA.sendHug(COUPLE_ID, Partner.LYOVA))
+            assertSyncSuccess("A publishes hug event", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives hug event", repositoryB.syncNow(COUPLE_ID))
+            assertEquals(1L, daoB.getCoupleSpace(COUPLE_ID)?.hugCount)
+            assertEquals(Partner.LYOVA.name, daoB.getCoupleSpace(COUPLE_ID)?.lastHugBy)
+
+            assertSyncSuccess("B replays hug without double counting", repositoryB.syncNow(COUPLE_ID))
+            assertEquals(1L, daoB.getCoupleSpace(COUPLE_ID)?.hugCount)
         }
     }
 
