@@ -27,8 +27,8 @@ class YandexAccessTokenProviderTest {
 
         assertEquals("new-access", provider.getAccessToken())
         assertEquals("old-refresh", receivedRefreshToken)
-        assertEquals("rotated-refresh", store.currentSession?.refreshToken)
-        assertEquals(3_610_000L, store.currentSession?.expiresAtMs)
+        assertEquals("rotated-refresh", store.storedSession?.refreshToken)
+        assertEquals(3_610_000L, store.storedSession?.expiresAtMs)
     }
 
     @Test
@@ -110,10 +110,10 @@ class YandexAccessTokenProviderTest {
         assertNull(provider.getAccessToken())
     }
 
-    private class FakeSessionRepository(var currentSession: YandexSession?) : YandexSessionRepository {
-        override fun getSession(): YandexSession? = currentSession
+    private class FakeSessionRepository(var storedSession: YandexSession?) : YandexSessionRepository {
+        override fun getSession(): YandexSession? = storedSession
         override fun saveSession(session: YandexSession) {
-            this.currentSession = session
+            this.storedSession = session
         }
     }
 }
