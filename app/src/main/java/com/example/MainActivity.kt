@@ -25,7 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import com.example.data.updates.GithubRelease
+import com.example.data.updates.GithubPreRelease
 import com.example.data.updates.GithubUpdateManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,7 +74,7 @@ private fun AppContent(
 ) {
     val context = LocalContext.current
     val updateScope = rememberCoroutineScope()
-    var availableUpdate by remember { mutableStateOf<GithubRelease?>(null) }
+    var availableUpdate by remember { mutableStateOf<GithubPreRelease?>(null) }
     var updateMessage by remember { mutableStateOf<String?>(null) }
     var isCheckingUpdates by remember { mutableStateOf(false) }
     var isInstallingUpdate by remember { mutableStateOf(false) }
@@ -100,13 +100,13 @@ private fun AppContent(
     }
 
     fun installAvailableUpdate() {
-        val release = availableUpdate ?: return
+        val preRelease = availableUpdate ?: return
         if (isInstallingUpdate) return
         isInstallingUpdate = true
         updateScope.launch {
             try {
                 val installerStarted = withContext(Dispatchers.IO) {
-                    GithubUpdateManager.downloadAndInstall(context.applicationContext, release)
+                    GithubUpdateManager.downloadAndInstall(context.applicationContext, preRelease)
                 }
                 availableUpdate = null
                 if (!installerStarted) {
@@ -171,7 +171,7 @@ private fun AppContent(
         }
     }
 
-    availableUpdate?.let { release ->
+    availableUpdate?.let { preRelease ->
         AlertDialog(
             onDismissRequest = { if (!isInstallingUpdate) availableUpdate = null },
             title = { Text("Что нового") },
@@ -183,12 +183,12 @@ private fun AppContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "OnlyForUs · версия ${release.versionName}",
+                        text = "OnlyForUs · версия ${preRelease.versionName}",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
                     Text(
-                        text = release.notes,
+                        text = preRelease.notes,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (isInstallingUpdate) {
