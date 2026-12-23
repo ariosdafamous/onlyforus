@@ -72,8 +72,8 @@ class YandexOAuthClient(
     suspend fun exchangeCode(code: String, codeVerifier: String): YandexOAuthTokens =
         withContext(Dispatchers.IO) {
             val cleanCode = code.trim()
-            require(cleanCode.matches(Regex("\\d{7}"))) {
-                "Код Яндекса должен состоять из 7 цифр"
+            require(cleanCode.length in 1..512 && cleanCode.all { it.code in 33..126 }) {
+                "Код подтверждения Яндекса имеет недопустимый формат"
             }
             require(codeVerifier.isNotBlank()) { "Не найден ключ текущей авторизации. Начните вход заново." }
 

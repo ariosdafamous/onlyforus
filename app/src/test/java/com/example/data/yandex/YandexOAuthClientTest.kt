@@ -22,6 +22,40 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class YandexOAuthClientTest {
+
+    @Test
+    fun exchangeCode_acceptsAlphanumericVerificationCode() = runBlocking {
+        var captured: Request? = null
+        val httpClient = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                captured = chain.request()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        """{"access_token":"access-token","refresh_token":"refresh-token","expires_in":3600}"""
+                            .toResponseBody(),
+                    )
+                    .build()
+            })
+            .build()
+        val client = YandexOAuthClient(RuntimeEnvironment.getApplication(), httpClient)
+
+        val tokens = client.exchangeCode("a1B2c3D4e5F6g7H8", "test-code-verifier")
+
+        assertEquals("access-token", tokens.accessToken)
+        assertEquals("refresh-token", tokens.refreshToken)
+        val request = captured
+        assertNotNull(request)
+        val body = request!!.body as FormBody
+        val fields = (0 until body.size).associate { body.name(it) to body.value(it) }
+        assertEquals("authorization_code", fields["grant_type"])
+        assertEquals("a1B2c3D4e5F6g7H8", fields["code"])
+        assertEquals("test-code-verifier", fields["code_verifier"])
+    }
+
     @Test
     fun refreshToken_invalidGrantRequestsReauthentication() = runBlocking {
         val httpClient = OkHttpClient.Builder()
