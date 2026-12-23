@@ -34,7 +34,21 @@ class CoupleBackupManager(
         val destination: File,
         val rollbackFile: File?,
         val installFile: File,
+        var state: MediaRestoreState = MediaRestoreState.PREPARED,
     )
+
+    private enum class MediaRestoreState {
+        PREPARED,
+        ORIGINAL_MOVED,
+        INSTALLED,
+        ROLLED_BACK,
+        COMMITTED,
+    }
+
+    private class RestoreRollbackException(
+        message: String,
+        cause: Throwable,
+    ) : IllegalStateException(message, cause)
 
     private val tableNames = listOf(
         "user_profiles",
@@ -252,16 +266,10 @@ class CoupleBackupManager(
                     staged.copyTo(installFile, overwrite = false)
                     if (rollbackFile != null) {
                         renameFile(destination, rollbackFile)
+                        restore.state = MediaRestoreState.ORIGINAL_MOVED
                     }
-                    try {
-                        renameFile(installFile, destination)
-                    } catch (error: Exception) {
-                        rollbackFile?.let {
-                            renameFile(it, destination)
-                        }
-                        installFile.delete()
-                        throw error
-                    }
+                    renameFile(installFile, destination)
+                    restore.state = MediaRestoreState.INSTALLED
                     restoredMediaPaths[remoteName] = destination.absolutePath
                 }
 
@@ -309,34 +317,100 @@ class CoupleBackupManager(
                 installedMedia.forEach { restore ->
                     restore.rollbackFile?.delete()
                     restore.installFile.delete()
+                    restore.state = MediaRestoreState.COMMITTED
                 }
-            } else {
-                rollbackMedia(installedMedia)
             }
 
             stagingDir.deleteRecursively()
             Result.success(Unit)
         } catch (error: Exception) {
-            rollbackMedia(installedMedia)
+            val rollbackErrors = rollbackMedia(installedMedia)
             stagingDir.deleteRecursively()
-            Result.failure(error)
+            if (rollbackErrors.isEmpty()) {
+                Result.failure(error)
+            } else {
+                val recoveryFiles = rollbackErrors.mapNotNull { it.recoveryFile?.absolutePath }
+                    .distinct()
+                    .joinToString()
+                val rollbackMessage = rollbackErrors.joinToString("; ") { it.message.orEmpty() }
+                Result.failure(
+                    RestoreRollbackException(
+                        "Восстановление резервной копии завершилось ошибкой, и откат также не удался: " +
+                            "$rollbackMessage. Сохранённая копия: $recoveryFiles",
+                        error,
+                    ),
+                )
+            }
         }
     }
 
-    private fun rollbackMedia(installedMedia: List<MediaRestore>) {
+    private data class MediaRollbackError(
+        val message: String,
+        val recoveryFile: File?,
+    )
+
+    private fun rollbackMedia(installedMedia: List<MediaRestore>): List<MediaRollbackError> {
+        val errors = mutableListOf<MediaRollbackError>()
         installedMedia.asReversed().forEach { restore ->
-            val rollbackSucceeded = runCatching {
-                if (restore.rollbackFile?.isFile == true) {
-                    renameFile(restore.rollbackFile, restore.destination)
-                } else {
-                    restore.destination.delete()
+            when (restore.state) {
+                MediaRestoreState.PREPARED,
+                MediaRestoreState.ROLLED_BACK,
+                MediaRestoreState.COMMITTED,
+                -> Unit
+                MediaRestoreState.ORIGINAL_MOVED -> {
+                    val backup = restore.rollbackFile
+                    if (backup == null || !backup.isFile) {
+                        errors += MediaRollbackError(
+                            "Не найдена резервная копия ${restore.destination.name}",
+                            backup,
+                        )
+                    } else {
+                        runCatching { renameFile(backup, restore.destination) }
+                            .onSuccess { restore.state = MediaRestoreState.ROLLED_BACK }
+                            .onFailure { error ->
+                                errors += MediaRollbackError(
+                                    "Не удалось восстановить ${restore.destination.name}: ${error.message}",
+                                    backup,
+                                )
+                            }
+                    }
                 }
-            }.onFailure { error ->
-                Log.e("CoupleBackupManager", "Не удалось откатить media-файл ${restore.destination.name}", error)
+                MediaRestoreState.INSTALLED -> {
+                    val backup = restore.rollbackFile
+                    if (backup != null && backup.isFile) {
+                        runCatching { renameFile(backup, restore.destination) }
+                            .onSuccess { restore.state = MediaRestoreState.ROLLED_BACK }
+                            .onFailure { error ->
+                                errors += MediaRollbackError(
+                                    "Не удалось восстановить ${restore.destination.name}: ${error.message}",
+                                    backup,
+                                )
+                            }
+                    } else if (backup == null && restore.destination.delete()) {
+                        restore.state = MediaRestoreState.ROLLED_BACK
+                    } else {
+                        errors += MediaRollbackError(
+                            "Не удалось удалить установленный файл ${restore.destination.name}",
+                            backup,
+                        )
+                    }
+                }
             }
-            restore.installFile.delete()
-            if (rollbackSucceeded.isSuccess) restore.rollbackFile?.delete()
+
+            if (restore.installFile.exists() && !restore.installFile.delete()) {
+                errors += MediaRollbackError(
+                    "Не удалось удалить временный файл ${restore.installFile.name}",
+                    restore.rollbackFile?.takeIf { it.isFile },
+                )
+            }
+            if (restore.state == MediaRestoreState.ROLLED_BACK) {
+                restore.rollbackFile?.delete()
+            }
         }
+        errors.forEach { error ->
+            Log.e("CoupleBackupManager", error.message)
+        }
+        return errors
     }
 
     private fun readCell(cursor: android.database.Cursor, index: Int): Any =
