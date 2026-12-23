@@ -125,6 +125,8 @@ fun ProfileSwitcherSheet(
     onAvatarChange: (Partner, String) -> Unit,
     onPickStartDate: () -> Unit,
     onCodeCopied: () -> Unit,
+    onCreatePair: (Partner, String) -> Unit,
+    onJoinPair: (String, Partner, String) -> Unit,
     onSignOut: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDismiss: () -> Unit,
@@ -138,6 +140,8 @@ fun ProfileSwitcherSheet(
     var gigaChatKeyDraft by remember { mutableStateOf("") }
     var showGigaChatKey by remember { mutableStateOf(false) }
     var restoreBackupUri by remember { mutableStateOf<Uri?>(null) }
+    var showPairManagement by remember { mutableStateOf(false) }
+    var inviteCodeDraft by remember { mutableStateOf("") }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -530,6 +534,15 @@ fun ProfileSwitcherSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = { showPairManagement = true },
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth().testTag("manage_pair_button"),
+            ) {
+                Text("Управление парой: создать или присоединиться")
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
 
             Surface(
@@ -822,6 +835,59 @@ fun ProfileSwitcherSheet(
                 modifier = Modifier.fillMaxWidth().testTag("check_updates_button"),
             ) {
                 Text("Проверить обновления")
+            }
+
+            if (showPairManagement) {
+                AlertDialog(
+                    onDismissRequest = { showPairManagement = false },
+                    title = { Text("Управление парой") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                "Текущий код пары: $coupleId. Если у аккаунта уже есть другое пространство, приложение заблокирует переключение, пока данные и очередь синхронизации не перенесены.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = inviteCodeDraft,
+                                onValueChange = { inviteCodeDraft = it.uppercase().filter { char -> char.isLetterOrDigit() }.take(16) },
+                                label = { Text("Код пары, к которой подключиться") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("pair_invite_code_input"),
+                            )
+                            OutlinedTextField(
+                                value = folderDraft,
+                                onValueChange = { folderDraft = it },
+                                label = { Text("Путь общей папки Яндекс Диска") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("pair_folder_path_input"),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Column(horizontalAlignment = Alignment.End) {
+                            TextButton(
+                                onClick = {
+                                    showPairManagement = false
+                                    onJoinPair(inviteCodeDraft, activePartner, folderDraft)
+                                },
+                                enabled = inviteCodeDraft.length in 6..16 && folderDraft.isNotBlank(),
+                                modifier = Modifier.testTag("join_pair_button"),
+                            ) { Text("Присоединиться") }
+                            TextButton(
+                                onClick = {
+                                    showPairManagement = false
+                                    onCreatePair(activePartner, folderDraft)
+                                },
+                                enabled = folderDraft.isNotBlank(),
+                                modifier = Modifier.testTag("create_pair_button"),
+                            ) { Text("Создать новую пару") }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showPairManagement = false }) { Text("Отмена") }
+                    },
+                )
             }
 
             restoreBackupUri?.let { uri ->
