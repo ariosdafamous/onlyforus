@@ -509,7 +509,10 @@ class YandexDiskSyncEngineTest {
             assertTrue(results.all { it.isSuccess })
             val local = daoA.getCoupleSpace(COUPLE_ID)!!
             assertEquals(2L, local.homePhotoRevision)
-            assertEquals(2, daoA.getPendingOps(COUPLE_ID).size)
+            val pendingPhotoRevisions = daoA.getPendingOps(COUPLE_ID)
+                .map { JSONObject(it.payloadJson).getJSONObject("data").getLong("homePhotoRevision") }
+                .sorted()
+            assertEquals(listOf(1L, 2L), pendingPhotoRevisions)
 
             assertSyncSuccess("A publishes both concurrent photo changes", repositoryA.syncNow(COUPLE_ID))
             assertSyncSuccess("B receives the final photo revision", repositoryB.syncNow(COUPLE_ID))
