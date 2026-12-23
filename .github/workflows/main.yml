@@ -7,7 +7,6 @@ on:
       - main
       - fix/room-migration-schema-v5
       - test/yandex-sync-engine
-      - fix/hug-legacy-journal-reconciliation
   push:
     branches:
       - main
