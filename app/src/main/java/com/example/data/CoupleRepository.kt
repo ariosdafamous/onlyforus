@@ -186,7 +186,7 @@ class CoupleRepository(
         }
 
         val unavailableMemoryPhotos = memories.count { memory ->
-            !memory.localPhotoPath.isNullOrBlank() &&
+            (!memory.photoRemoteName.isNullOrBlank() || !memory.localPhotoPath.isNullOrBlank()) &&
                 !isBackupMediaAvailable(memory.photoRemoteName, memory.localPhotoPath)
         }
         val unavailablePendingPhotos = pendingOps.count { op ->
