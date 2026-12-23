@@ -489,19 +489,21 @@ class CoupleRepository(
         Result.failure(e)
     }
 
-    private fun getHugDeviceId(): String = synchronized(HUG_DEVICE_ID_LOCK) {
-        val preferences = appContext.getSharedPreferences("onlyforus_device", Context.MODE_PRIVATE)
-        val existing = preferences.getString("hug_device_id", null)
-        if (!existing.isNullOrBlank()) return@synchronized existing
-        val androidId = android.provider.Settings.Secure.getString(
-            appContext.contentResolver,
-            android.provider.Settings.Secure.ANDROID_ID,
-        )?.takeIf { it.isNotBlank() }
-        val created = androidId ?: UUID.randomUUID().toString()
-        check(preferences.edit().putString("hug_device_id", created).commit()) {
-            "Не удалось сохранить идентификатор устройства для счётчика объятий."
+    private suspend fun getHugDeviceId(): String = withContext(Dispatchers.IO) {
+        synchronized(HUG_DEVICE_ID_LOCK) {
+            val preferences = appContext.getSharedPreferences("onlyforus_device", Context.MODE_PRIVATE)
+            val existing = preferences.getString("hug_device_id", null)
+            if (!existing.isNullOrBlank()) return@synchronized existing
+            val androidId = android.provider.Settings.Secure.getString(
+                appContext.contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID,
+            )?.takeIf { it.isNotBlank() }
+            val created = androidId ?: UUID.randomUUID().toString()
+            check(preferences.edit().putString("hug_device_id", created).commit()) {
+                "Не удалось сохранить идентификатор устройства для счётчика объятий."
+            }
+            created
         }
-        created
     }
 
     suspend fun sendHug(coupleId: String, sender: Partner): Result<Unit> = try {
