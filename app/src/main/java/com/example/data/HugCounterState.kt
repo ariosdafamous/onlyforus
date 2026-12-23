@@ -33,6 +33,8 @@ object HugCounterState {
      * Imports counters from an independent couple space without collapsing counters
      * that happen to share the same sender/device key. The source space ID makes
      * namespacing deterministic, so retrying the same migration is idempotent.
+     * Keys that are already namespaced with the same source space are left as is,
+     * so passing an already merged state as the source cannot prefix it twice.
      */
     fun mergeFromSeparateSpace(target: String, source: String, sourceCoupleId: String): String {
         require(sourceCoupleId.isNotBlank())
@@ -43,6 +45,7 @@ object HugCounterState {
             val key = keys.next()
             val sender = Partner.values().firstOrNull { key.startsWith("${it.name}:") } ?: continue
             val deviceId = key.removePrefix("${sender.name}:")
+            if (deviceId.startsWith("$sourceCoupleId:")) continue
             val namespacedKey = "${sender.name}:${sourceCoupleId}:$deviceId"
             renamed.put(namespacedKey, maxOf(namespacedSource.optLong(key, 0L), 0L))
         }
