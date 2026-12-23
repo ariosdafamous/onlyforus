@@ -1,6 +1,5 @@
 package com.example.ui.auth
 
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,14 +52,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.Partner
 import com.example.data.yandex.YandexSession
 import com.example.data.yandex.YandexSessionStore
+import com.example.data.yandex.YandexOAuthClient
 import com.example.ui.components.PartnerAvatar
-import com.yandex.authsdk.YandexAuthResult
+import android.content.Intent
+import android.net.Uri
 
 @Composable
 fun AuthScreen(
@@ -68,42 +73,12 @@ fun AuthScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val yandexSdk = remember(context) { createYandexAuthSdk(context) }
+    val oauthClient = remember(context) { YandexOAuthClient(context.applicationContext) }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    val authLauncher = rememberLauncherForActivityResult(
-        contract = yandexSdk.contract,
-    ) { result ->
-        when (result) {
-            is YandexAuthResult.Success -> {
-                isLoading = true
-                errorMessage = null
-                completeYandexSignIn(
-                    accessToken = result.token.value,
-                    sessionStore = sessionStore,
-                    scope = scope,
-                    onSuccess = { session ->
-                        isLoading = false
-                        onAuthSuccess(session)
-                    },
-                    onError = { msg ->
-                        isLoading = false
-                        errorMessage = msg
-                    },
-                )
-            }
-            is YandexAuthResult.Failure -> {
-                isLoading = false
-                errorMessage = result.exception.localizedMessage
-                    ?: "Не удалось войти через Яндекс ID"
-            }
-            YandexAuthResult.Cancelled -> {
-                isLoading = false
-            }
-        }
-    }
+    var codeVerifier by rememberSaveable { mutableStateOf("") }
+    var confirmationCode by rememberSaveable { mutableStateOf("") }
 
     Box(
         modifier = modifier
@@ -258,8 +233,17 @@ fun AuthScreen(
                         Button(
                             onClick = {
                                 errorMessage = null
-                                isLoading = true
-                                authLauncher.launch(createYandexLoginOptions())
+                                try {
+                                    val attempt = oauthClient.createAuthAttempt()
+                                    codeVerifier = attempt.codeVerifier
+                                    confirmationCode = ""
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(attempt.authorizationUrl)),
+                                    )
+                                } catch (error: Exception) {
+                                    errorMessage = error.localizedMessage
+                                        ?: "Не удалось открыть авторизацию Яндекс ID"
+                                }
                             },
                             enabled = !isLoading,
                             shape = RoundedCornerShape(50),
@@ -272,23 +256,73 @@ fun AuthScreen(
                                 .height(54.dp)
                                 .testTag("yandex_sign_in_button"),
                         ) {
-                            if (isLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(22.dp),
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.AccountCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Войти через Яндекс ID",
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
+                            Icon(
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "Открыть Яндекс ID",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+
+                        if (codeVerifier.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = "Войди в Яндекс в браузере, скопируй показанный код из 7 цифр и вернись сюда.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = confirmationCode,
+                                onValueChange = { value ->
+                                    confirmationCode = value.filter(Char::isDigit).take(7)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Код подтверждения") },
+                                singleLine = true,
+                                enabled = !isLoading,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    errorMessage = null
+                                    isLoading = true
+                                    completeYandexSignIn(
+                                        code = confirmationCode,
+                                        codeVerifier = codeVerifier,
+                                        oauthClient = oauthClient,
+                                        sessionStore = sessionStore,
+                                        scope = scope,
+                                        onSuccess = { session ->
+                                            isLoading = false
+                                            codeVerifier = ""
+                                            confirmationCode = ""
+                                            onAuthSuccess(session)
+                                        },
+                                        onError = { message ->
+                                            isLoading = false
+                                            errorMessage = message
+                                        },
+                                    )
+                                },
+                                enabled = !isLoading && confirmationCode.length == 7,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(50),
+                            ) {
+                                if (isLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Text("Подтвердить код")
+                                }
                             }
                         }
                     }
