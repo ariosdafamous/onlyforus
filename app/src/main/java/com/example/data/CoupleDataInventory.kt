@@ -17,7 +17,14 @@ data class CoupleDataInventory(
     val unavailableBackupPhotos: Int,
     val attributedHugCount: Long,
     val legacyHugCount: Long,
+    val hugCountersJson: String = "{}",
 ) {
+    val lyovaHugs: Long
+        get() = HugCounterState.count(hugCountersJson, Partner.LYOVA)
+
+    val ulyashaHugs: Long
+        get() = HugCounterState.count(hugCountersJson, Partner.ULYASHA)
+
     val totalRecords: Int
         get() = notes + ideas + specialDates + memories + wishlistItems + games
 }
