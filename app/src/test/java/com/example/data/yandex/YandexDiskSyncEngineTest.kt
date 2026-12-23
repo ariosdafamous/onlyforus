@@ -474,6 +474,41 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun remoteMemoryDeletion_removesDownloadedPhotoFromSecondDevice() = runBlocking {
+        withTwoRepositories { context, _, _, repositoryA, repositoryB, daoA, daoB, _ ->
+            val sourcePhoto = File(context.cacheDir, "memory-remote-delete-${System.nanoTime()}.jpg").apply {
+                writeBytes(byteArrayOf(3, 6, 9, 12))
+            }
+            assertTrue(
+                repositoryA.addMemory(
+                    coupleId = COUPLE_ID,
+                    memberUids = listOf(OWNER_A, OWNER_B),
+                    author = Partner.LYOVA,
+                    title = "Общее воспоминание",
+                    story = "Проверка удаления",
+                    epochDay = 20_001L,
+                    photoUri = Uri.fromFile(sourcePhoto),
+                ).isSuccess,
+            )
+            assertSyncSuccess("A publishes memory", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B downloads memory and photo", repositoryB.syncNow(COUPLE_ID))
+
+            val received = daoB.getActiveMemories(COUPLE_ID).single()
+            val downloadedPhoto = File(requireNotNull(received.localPhotoPath))
+            assertTrue(downloadedPhoto.isFile)
+
+            assertTrue(repositoryA.deleteMemory(COUPLE_ID, received.id).isSuccess)
+            assertSyncSuccess("A publishes memory deletion", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives memory deletion", repositoryB.syncNow(COUPLE_ID))
+
+            assertFalse(downloadedPhoto.exists())
+            assertTrue(repositoryB.observeMemories(COUPLE_ID).first().isEmpty())
+            assertNull(daoB.getMemoryById(received.id)?.localPhotoPath)
+            assertNotNull(daoB.getMemoryById(received.id)?.deletedAt)
+        }
+    }
+
+    @Test
     fun coupleRepositories_syncHomePhotoReplaceDeleteAndRetryEndToEnd() = runBlocking {
         withTwoRepositories { context, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
             val firstPhoto = File(context.cacheDir, "home-a-${System.nanoTime()}.jpg").apply {
