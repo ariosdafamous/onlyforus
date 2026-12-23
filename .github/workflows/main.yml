@@ -63,7 +63,7 @@ jobs:
             ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
           fi
 
-      - name: Decode release keystore
+      - name: Decode APK signing keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -144,7 +144,7 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest lintDebug --no-configuration-cache
 
-      - name: Build signed release APK
+      - name: Build signed APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/onlyforus-release.jks
           STORE_PASSWORD: ${{ env.CLEAN_STORE_PASS }}
@@ -163,7 +163,7 @@ jobs:
           echo "Expected SHA-256: $EXPECTED"
           echo "Actual   SHA-256: $ACTUAL"
           if [ "$ACTUAL" != "$EXPECTED" ]; then
-            echo "ERROR: APK SHA-256 does not match expected release certificate!"
+            echo "ERROR: APK SHA-256 does not match expected signing certificate!"
             exit 1
           fi
 
