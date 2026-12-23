@@ -640,7 +640,13 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
+        if (local != null && !remoteWins(
+                local.deletedAt, remoteDeletedAt,
+                local.updatedAt, local.revision, local.authorUid,
+                remoteUpdatedAt, remoteRevision, remoteAuthor,
+            )
+        ) {
             return
         }
         dao.upsertIdea(
@@ -669,7 +675,13 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
+        if (local != null && !remoteWins(
+                local.deletedAt, remoteDeletedAt,
+                local.updatedAt, local.revision, local.authorUid,
+                remoteUpdatedAt, remoteRevision, remoteAuthor,
+            )
+        ) {
             return
         }
         dao.upsertSpecialDate(
@@ -696,7 +708,13 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
+        if (local != null && !remoteWins(
+                local.deletedAt, remoteDeletedAt,
+                local.updatedAt, local.revision, local.authorUid,
+                remoteUpdatedAt, remoteRevision, remoteAuthor,
+            )
+        ) {
             return
         }
         dao.upsertMemory(
@@ -757,7 +775,13 @@ class YandexDiskSyncEngine(
         val remoteUpdatedAt = data.optLong("updatedAt", 0L)
         val remoteRevision = data.optLong("revision", 0L)
         val remoteAuthor = data.optString("authorUid")
-        if (local != null && !remoteWins(local.updatedAt, local.revision, local.authorUid, remoteUpdatedAt, remoteRevision, remoteAuthor)) {
+        val remoteDeletedAt = if (data.isNull("deletedAt")) null else data.optLong("deletedAt")
+        if (local != null && !remoteWins(
+                local.deletedAt, remoteDeletedAt,
+                local.updatedAt, local.revision, local.authorUid,
+                remoteUpdatedAt, remoteRevision, remoteAuthor,
+            )
+        ) {
             return
         }
         dao.upsertGame(
