@@ -1,5 +1,8 @@
 package com.example.data.yandex
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
 interface YandexSessionRepository {
     fun getSession(): YandexSession?
     fun saveSession(session: YandexSession)
@@ -8,9 +11,6 @@ interface YandexSessionRepository {
 fun interface YandexTokenRefresher {
     suspend fun refreshToken(refreshToken: String): YandexOAuthTokens
 }
-
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /** Supplies a usable Yandex access token and safely persists rotated refresh tokens. */
 class YandexAccessTokenProvider(
