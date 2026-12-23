@@ -91,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.DateUtils
+import com.example.data.CoupleDataInventory
 import com.example.data.IdeaCategory
 import com.example.data.MoodType
 import com.example.data.NoteCategory
@@ -106,6 +107,7 @@ import com.example.ui.theme.ThemeStyle
 @Composable
 fun ProfileSwitcherSheet(
     coupleId: String,
+    localDataInventory: CoupleDataInventory?,
     memberCount: Int,
     activePartner: Partner,
     lyovaAvatarKey: String,
@@ -127,6 +129,7 @@ fun ProfileSwitcherSheet(
     onCodeCopied: () -> Unit,
     onCreatePair: (Partner, String) -> Unit,
     onJoinPair: (String, Partner, String) -> Unit,
+    onInspectLocalData: (String) -> Unit,
     onSignOut: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDismiss: () -> Unit,
@@ -536,7 +539,10 @@ fun ProfileSwitcherSheet(
 
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(
-                onClick = { showPairManagement = true },
+                onClick = {
+                    showPairManagement = true
+                    onInspectLocalData(coupleId)
+                },
                 shape = RoundedCornerShape(50),
                 modifier = Modifier.fillMaxWidth().testTag("manage_pair_button"),
             ) {
@@ -844,10 +850,47 @@ fun ProfileSwitcherSheet(
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                "Текущий код пары: $coupleId. Если у аккаунта уже есть другое пространство, приложение заблокирует переключение, пока данные и очередь синхронизации не перенесены.",
+                                "Текущий код пары: $coupleId. Переключение другого пространства пока заблокировано, чтобы не потерять данные и очередь синхронизации.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            if (localDataInventory == null) {
+                                Text(
+                                    "Проверяем локальные записи и очередь синхронизации…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            } else {
+                                Text(
+                                    "Локальные данные (включая удалённые записи): " +
+                                        "${localDataInventory.totalRecords} записей",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "Заметки: ${localDataInventory.notes}; идеи: ${localDataInventory.ideas}; " +
+                                        "даты: ${localDataInventory.specialDates}; воспоминания: ${localDataInventory.memories}; " +
+                                        "желания: ${localDataInventory.wishlistItems}; игры: ${localDataInventory.games}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "Операций в очереди синхронизации: ${localDataInventory.pendingOperations}; " +
+                                        "с фото: ${localDataInventory.pendingPhotoOperations}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                if (localDataInventory.unavailableBackupPhotos > 0) {
+                                    Text(
+                                        "Не готовы к резервному копированию фото: ${localDataInventory.unavailableBackupPhotos}. " +
+                                            "Сначала восстановите эти файлы или завершите их синхронизацию.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                } else {
+                                    Text(
+                                        "Проверка локальных файлов фото для резервной копии пройдена. Это ещё не проверка облачной копии.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                             OutlinedTextField(
                                 value = inviteCodeDraft,
                                 onValueChange = { inviteCodeDraft = it.uppercase().filter { char -> char.isLetterOrDigit() }.take(16) },
