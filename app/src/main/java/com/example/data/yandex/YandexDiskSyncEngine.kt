@@ -808,8 +808,8 @@ class YandexDiskSyncEngine(
     ): Boolean {
         // A tombstone must beat an active copy even when device clocks differ.
         if ((remoteDeletedAt != null) != (localDeletedAt != null)) return remoteDeletedAt != null
-        if (remoteUpdatedAt != localUpdatedAt) return remoteUpdatedAt > localUpdatedAt
         if (remoteRevision != localRevision) return remoteRevision > localRevision
+        if (remoteUpdatedAt != localUpdatedAt) return remoteUpdatedAt > localUpdatedAt
         if (remoteAuthor != localAuthor) return remoteAuthor > localAuthor
         // Devices belonging to one partner share authorUid. Compare canonical payloads
         // so simultaneous edits with equal clocks/revisions converge on the same row.
@@ -824,8 +824,8 @@ class YandexDiskSyncEngine(
     ): Boolean {
         if ((remote.deletedAt != null) != (local.deletedAt != null)) return remote.deletedAt != null
         if (remote.revision != local.revision) return remote.revision > local.revision
-        if (remote.authorUid != local.authorUid) return remote.authorUid > local.authorUid
         if (remote.updatedAt != local.updatedAt) return remote.updatedAt > local.updatedAt
+        if (remote.authorUid != local.authorUid) return remote.authorUid > local.authorUid
         return wishlistTieBreakKey(remote) > wishlistTieBreakKey(local)
     }
 
