@@ -534,6 +534,40 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun coupleSnapshotEqualTimestampUsesDeterministicFieldTieBreak() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
+            daoA.upsertCoupleSpace(
+                couple().copy(
+                    lyovaStatus = "Z локальная правка",
+                    lyovaMoodUpdatedAt = 100L,
+                ),
+            )
+            daoB.upsertCoupleSpace(
+                couple().copy(
+                    lyovaStatus = "A локальная правка",
+                    lyovaMoodUpdatedAt = 100L,
+                ),
+            )
+            val remoteSnapshot = couple().copy(
+                lyovaStatus = "M удалённая правка",
+                lyovaMoodUpdatedAt = 100L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/couple.json",
+                YandexDiskSyncEngine.serializeCoupleSnapshot(remoteSnapshot).toByteArray(),
+            )
+
+            assertSyncSuccess("device A resolves equal timestamp", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("device B resolves equal timestamp", repositoryB.syncNow(COUPLE_ID))
+            assertEquals(
+                daoA.getCoupleSpace(COUPLE_ID)?.lyovaStatus,
+                daoB.getCoupleSpace(COUPLE_ID)?.lyovaStatus,
+            )
+            assertEquals("Z локальная правка", daoA.getCoupleSpace(COUPLE_ID)?.lyovaStatus)
+        }
+    }
+
+    @Test
     fun noteDeletionWinsEvenWhenItsDeviceClockIsBehind() = runBlocking {
         withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
             val local = com.example.data.local.LoveNoteEntity(
