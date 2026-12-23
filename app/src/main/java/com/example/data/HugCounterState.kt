@@ -41,7 +41,7 @@ object HugCounterState {
         val renamed = JSONObject()
         while (keys.hasNext()) {
             val key = keys.next()
-            val sender = Partner.entries.firstOrNull { key.startsWith("${it.name}:") } ?: continue
+            val sender = Partner.values().firstOrNull { key.startsWith("${it.name}:") } ?: continue
             val deviceId = key.removePrefix("${sender.name}:")
             val namespacedKey = "${sender.name}:${sourceCoupleId}:$deviceId"
             renamed.put(namespacedKey, maxOf(namespacedSource.optLong(key, 0L), 0L))
