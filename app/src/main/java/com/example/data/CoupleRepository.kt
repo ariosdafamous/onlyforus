@@ -190,7 +190,7 @@ class CoupleRepository(
                 !isBackupMediaAvailable(memory.photoRemoteName, memory.localPhotoPath)
         }
         val unavailablePendingPhotos = pendingOps.count { op ->
-            !op.photoRemoteName.isNullOrBlank() &&
+            (!op.photoRemoteName.isNullOrBlank() || !op.photoLocalPath.isNullOrBlank()) &&
                 !isBackupMediaAvailable(op.photoRemoteName, op.photoLocalPath)
         }
         val unavailableHomePhoto = if (
@@ -211,7 +211,9 @@ class CoupleRepository(
             wishlistItems = dao.countAllWishlistItems(coupleId),
             games = dao.countAllGames(coupleId),
             pendingOperations = pendingOps.size,
-            pendingPhotoOperations = pendingOps.count { !it.photoRemoteName.isNullOrBlank() },
+            pendingPhotoOperations = pendingOps.count {
+                !it.photoRemoteName.isNullOrBlank() || !it.photoLocalPath.isNullOrBlank()
+            },
             unavailableBackupPhotos = unavailableMemoryPhotos + unavailablePendingPhotos + unavailableHomePhoto,
         )
     }
@@ -229,7 +231,6 @@ class CoupleRepository(
             val now = System.currentTimeMillis()
             val code = generateCoupleCode()
             val normalizedFolder = YandexSessionStore.normalizeDiskFolderPath(folderPath)
-            sessionStore.setSharedFolderPath(normalizedFolder)
 
             val coupleEntity = CoupleSpaceEntity(
                 id = code,
@@ -271,6 +272,9 @@ class CoupleRepository(
                 )
                 enqueueCoupleEvent(code, coupleEntity)
             }
+            // Commit the session folder only after remote initialization and the local
+            // profile transaction both succeed. Failed setup must not redirect later syncs.
+            sessionStore.setSharedFolderPath(normalizedFolder)
             enqueueBackgroundSync(code)
             syncNow(code)
             Result.success(code)
@@ -348,8 +352,6 @@ class CoupleRepository(
                     ),
                 )
             }
-            sessionStore.setSharedFolderPath(normalizedFolder)
-
             val existingLocal = dao.getCoupleSpace(resolvedCoupleId)
             val members = buildSet {
                 existingLocal?.memberUidsCsv?.split(",")?.filter { it.isNotBlank() }?.let(::addAll)
@@ -399,6 +401,9 @@ class CoupleRepository(
                 )
                 enqueueCoupleEvent(resolvedCoupleId, coupleEntity)
             }
+            // Keep the previous session path until the invite and local transaction
+            // have both been validated and committed.
+            sessionStore.setSharedFolderPath(normalizedFolder)
             enqueueBackgroundSync(resolvedCoupleId)
             syncNow(resolvedCoupleId)
             Result.success(resolvedCoupleId)
