@@ -518,6 +518,116 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun noteDeletionWinsEvenWhenItsDeviceClockIsBehind() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val local = com.example.data.local.LoveNoteEntity(
+                id = "clock-skew-delete-note",
+                coupleId = COUPLE_ID,
+                authorUid = OWNER_A,
+                author = "Лёва",
+                memberUidsCsv = "$OWNER_A,$OWNER_B",
+                title = "Записка",
+                body = "Активная запись",
+                category = "LOVE",
+                paperTint = "PINK",
+                favorite = false,
+                revision = 2L,
+                createdAt = 100L,
+                updatedAt = 900L,
+            )
+            daoA.upsertNote(local)
+            val deleted = JSONObject()
+                .put("id", local.id)
+                .put("authorUid", OWNER_B)
+                .put("author", "Уляша")
+                .put("memberUids", org.json.JSONArray().put(OWNER_A).put(OWNER_B))
+                .put("title", local.title)
+                .put("body", local.body)
+                .put("category", local.category)
+                .put("paperTint", local.paperTint)
+                .put("favorite", false)
+                .put("revision", 3L)
+                .put("createdAt", 100L)
+                .put("updatedAt", 100L)
+                .put("deletedAt", 100L)
+            val event = JSONObject()
+                .put("opId", "clock-skew-delete-event")
+                .put("entityType", YandexDiskSyncEngine.ENTITY_NOTE)
+                .put("data", deleted)
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/clock-skew-delete.json",
+                event.toString().toByteArray(),
+            )
+
+            assertSyncSuccess("tombstone wins over newer active timestamp", repositoryA.syncNow(COUPLE_ID))
+            assertEquals(100L, daoA.getNoteById(local.id)?.deletedAt)
+        }
+    }
+
+    @Test
+    fun simultaneousSameAuthorEditsConvergeAcrossTwoDevices() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
+            val base = com.example.data.local.LoveNoteEntity(
+                id = "same-author-concurrent-note",
+                coupleId = COUPLE_ID,
+                authorUid = OWNER_A,
+                author = "Лёва",
+                memberUidsCsv = "$OWNER_A,$OWNER_B",
+                title = "Исходная",
+                body = "Исходный текст",
+                category = "LOVE",
+                paperTint = "PINK",
+                favorite = false,
+                revision = 1L,
+                createdAt = 100L,
+                updatedAt = 100L,
+            )
+            val editA = base.copy(title = "Правка устройства A", revision = 2L, updatedAt = 200L)
+            val editB = base.copy(body = "Правка устройства B", revision = 2L, updatedAt = 200L)
+            daoA.upsertNote(editA)
+            daoB.upsertNote(editB)
+            daoA.markEventProcessed(com.example.data.local.ProcessedEventEntity("same-author-event-a", 200L))
+            daoB.markEventProcessed(com.example.data.local.ProcessedEventEntity("same-author-event-b", 200L))
+
+            fun noteEvent(note: com.example.data.local.LoveNoteEntity, opId: String): String {
+                val data = JSONObject()
+                    .put("id", note.id)
+                    .put("authorUid", note.authorUid)
+                    .put("author", note.author)
+                    .put("memberUids", org.json.JSONArray().put(OWNER_A).put(OWNER_B))
+                    .put("title", note.title)
+                    .put("body", note.body)
+                    .put("category", note.category)
+                    .put("paperTint", note.paperTint)
+                    .put("favorite", note.favorite)
+                    .put("revision", note.revision)
+                    .put("createdAt", note.createdAt)
+                    .put("updatedAt", note.updatedAt)
+                return JSONObject()
+                    .put("opId", opId)
+                    .put("entityType", YandexDiskSyncEngine.ENTITY_NOTE)
+                    .put("data", data)
+                    .toString()
+            }
+
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/same-author-a.json",
+                noteEvent(editA, "same-author-event-a").toByteArray(),
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/same-author-b.json",
+                noteEvent(editB, "same-author-event-b").toByteArray(),
+            )
+
+            assertSyncSuccess("device A resolves same-author conflict", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("device B resolves same-author conflict", repositoryB.syncNow(COUPLE_ID))
+            val finalA = daoA.getNoteById(base.id)
+            val finalB = daoB.getNoteById(base.id)
+            assertEquals(finalA?.toDoc(), finalB?.toDoc())
+        }
+    }
+
+    @Test
     fun wishlistCreateUpdateDelete_syncsBetweenTwoIndependentRoomDatabases() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val databaseA = Room.inMemoryDatabaseBuilder(context, OnlyForUsDatabase::class.java)
