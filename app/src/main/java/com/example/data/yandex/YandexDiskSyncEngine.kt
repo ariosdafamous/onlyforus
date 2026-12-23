@@ -475,9 +475,9 @@ class YandexDiskSyncEngine(
         val remoteLegacyHugs = if (json.has("legacyHugCount")) {
             json.optLong("legacyHugCount", 0L).coerceAtLeast(0L)
         } else {
-            // Legacy clients cannot include CRDT counters in hugCount.
-            // Their entire aggregate is a legacy baseline.
-            json.optLong("hugCount", 0L).coerceAtLeast(0L)
+            // An older client can carry forward the aggregate from a newer snapshot.
+            // Remove known CRDT increments to avoid counting those hugs twice.
+            (json.optLong("hugCount", 0L) - HugCounterState.total(mergedHugCounters)).coerceAtLeast(0L)
         }
         val mergedLegacyHugs = maxOf(localLegacyHugs, remoteLegacyHugs)
 
