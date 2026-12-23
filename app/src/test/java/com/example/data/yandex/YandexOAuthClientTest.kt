@@ -1,5 +1,6 @@
 package com.example.data.yandex
 
+import com.example.data.SyncApiException
 import kotlinx.coroutines.runBlocking
 import okhttp3.FormBody
 import okhttp3.Interceptor
@@ -21,6 +22,33 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class YandexOAuthClientTest {
+    @Test
+    fun refreshToken_invalidGrantRequestsReauthentication() = runBlocking {
+        val httpClient = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(400)
+                    .message("Bad Request")
+                    .body("""{"error":"invalid_grant","error_description":"Token has been revoked"}""".toResponseBody())
+                    .build()
+            })
+            .build()
+        val client = YandexOAuthClient(RuntimeEnvironment.getApplication(), httpClient)
+
+        val error = try {
+            client.refreshToken("revoked-refresh")
+            throw AssertionError("Expected invalid_grant to fail")
+        } catch (expected: SyncApiException) {
+            expected
+        }
+
+        assertEquals(401, error.httpCode)
+        assertEquals("invalid_grant", error.errorCode)
+        assertTrue(error.message.contains("Войдите заново"))
+    }
+
     @Test
     fun refreshToken_sendsPublicClientRequestAndParsesRotatedTokens() = runBlocking {
         var captured: Request? = null
