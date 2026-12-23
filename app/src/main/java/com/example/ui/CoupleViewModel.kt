@@ -461,10 +461,9 @@ class CoupleViewModel(
                 setupState.value = SetupBusyState()
                 _toastEvents.tryEmit("Пространство создано! Отправьте приглашение на папку и код партнёру")
             } else {
-                setupState.value = SetupBusyState(
-                    isBusy = false,
-                    errorMessage = result.exceptionOrNull()?.localizedMessage ?: "Не удалось создать пространство",
-                )
+                val message = result.exceptionOrNull()?.localizedMessage ?: "Не удалось создать пространство"
+                setupState.value = SetupBusyState(isBusy = false, errorMessage = message)
+                if (currentReady != null) _toastEvents.tryEmit(message)
             }
         }
     }
@@ -477,11 +476,10 @@ class CoupleViewModel(
                 setupState.value = SetupBusyState()
                 _toastEvents.tryEmit("Вы успешно подключились к паре!")
             } else {
-                setupState.value = SetupBusyState(
-                    isBusy = false,
-                    errorMessage = result.exceptionOrNull()?.localizedMessage
-                        ?: "Не удалось подключиться. Проверьте код и общую папку на Яндекс Диске.",
-                )
+                val message = result.exceptionOrNull()?.localizedMessage
+                    ?: "Не удалось подключиться. Проверьте код и общую папку на Яндекс Диске."
+                setupState.value = SetupBusyState(isBusy = false, errorMessage = message)
+                if (currentReady != null) _toastEvents.tryEmit(message)
             }
         }
     }
