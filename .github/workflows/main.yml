@@ -8,7 +8,7 @@ on:
   push:
     branches:
       - main
-      - pre-release/**
+      - pre-pre-release/**
 
 permissions:
   contents: read
@@ -220,10 +220,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.build.outputs.version_name }}
-          name: OnlyForUs ${{ needs.build.outputs.version_name }}
+          name: OnlyForUs ${{ needs.build.outputs.version_name }} (Pre-release)
           target_commitish: main
           generate_release_notes: false
           body_path: dist/pre-release-notes.md
+          prerelease: true
+          make_latest: false
           files: dist/OnlyForUs-${{ needs.build.outputs.version_name }}.apk
           prerelease: true
           make_latest: false
