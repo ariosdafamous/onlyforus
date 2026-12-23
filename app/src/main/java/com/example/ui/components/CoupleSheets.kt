@@ -872,6 +872,11 @@ fun ProfileSwitcherSheet(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 Text(
+                                    "Объятия по отдельным счётчикам: ${localDataInventory.attributedHugCount}; " +
+                                        "старые неразобранные: ${localDataInventory.legacyHugCount}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
                                     "Операций в очереди синхронизации: ${localDataInventory.pendingOperations}; " +
                                         "с фото: ${localDataInventory.pendingPhotoOperations}",
                                     style = MaterialTheme.typography.bodySmall,
