@@ -581,6 +581,54 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun higherRevisionWinsWhenRemoteDeviceClockIsBehind() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val local = com.example.data.local.LoveNoteEntity(
+                id = "clock-skew-revision-note",
+                coupleId = COUPLE_ID,
+                authorUid = OWNER_A,
+                author = "Лёва",
+                memberUidsCsv = "$OWNER_A,$OWNER_B",
+                title = "Старая версия",
+                body = "Текст",
+                category = "LOVE",
+                paperTint = "PINK",
+                favorite = false,
+                revision = 2L,
+                createdAt = 100L,
+                updatedAt = 900L,
+            )
+            daoA.upsertNote(local)
+            val remoteData = JSONObject()
+                .put("id", local.id)
+                .put("authorUid", OWNER_B)
+                .put("author", "Уляша")
+                .put("memberUids", org.json.JSONArray().put(OWNER_A).put(OWNER_B))
+                .put("title", "Более новая версия")
+                .put("body", "Текст")
+                .put("category", "LOVE")
+                .put("paperTint", "PINK")
+                .put("favorite", false)
+                .put("revision", 3L)
+                .put("createdAt", 100L)
+                .put("updatedAt", 100L)
+            val event = JSONObject()
+                .put("opId", "clock-skew-revision-event")
+                .put("entityType", YandexDiskSyncEngine.ENTITY_NOTE)
+                .put("data", remoteData)
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/clock-skew-revision.json",
+                event.toString().toByteArray(),
+            )
+
+            assertSyncSuccess("higher logical revision wins over device clock", repositoryA.syncNow(COUPLE_ID))
+            val updated = daoA.getNoteById(local.id)
+            assertEquals("Более новая версия", updated?.title)
+            assertEquals(3L, updated?.revision)
+        }
+    }
+
+    @Test
     fun simultaneousSameAuthorEditsConvergeAcrossTwoDevices() = runBlocking {
         withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
             val base = com.example.data.local.LoveNoteEntity(
