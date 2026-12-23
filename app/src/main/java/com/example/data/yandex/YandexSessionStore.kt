@@ -78,9 +78,10 @@ class YandexSessionStore(context: Context) : YandexSessionRepository {
     }
 
     fun setSharedFolderPath(path: String) {
-        prefs.edit()
+        val saved = prefs.edit()
             .putString(KEY_SHARED_FOLDER, normalizeDiskFolderPath(path))
-            .apply()
+            .commit()
+        check(saved) { "Не удалось сохранить путь общей папки Яндекс Диска." }
     }
 
     fun getLastSyncedAt(): Long = prefs.getLong(KEY_LAST_SYNCED_AT, 0L)
