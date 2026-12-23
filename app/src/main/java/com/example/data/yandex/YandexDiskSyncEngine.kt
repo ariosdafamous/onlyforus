@@ -148,13 +148,12 @@ class YandexDiskSyncEngine(
 
                 currentStep = "pullChanges"
                 for (item in remoteChanges) {
-                    val eventKey = item.name.removeSuffix(".json")
-                    if (dao.isEventProcessed(eventKey)) continue
                     val raw = diskClient.downloadText(item.path) ?: continue
-                    val applied = applyChangeEvent(coupleId, raw)
-                    if (applied) {
-                        dao.markEventProcessed(ProcessedEventEntity(eventKey, System.currentTimeMillis()))
-                    }
+                    val opId = runCatching { JSONObject(raw).optString("opId") }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                    if (opId != null && dao.isEventProcessed(opId)) continue
+                    applyChangeEvent(coupleId, raw)
                 }
 
                 // 5. Refresh the metadata snapshot. Hug counts are updated atomically
