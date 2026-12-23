@@ -5,6 +5,11 @@ import android.net.Uri
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.CoupleRepository
+import com.example.data.GamePlatform
+import com.example.data.GameStatus
+import com.example.data.IdeaCategory
+import com.example.data.NoteCategory
+import com.example.data.NotePaperTint
 import com.example.data.Partner
 import com.example.data.WishlistPriority
 import com.example.data.local.CoupleSpaceEntity
@@ -431,6 +436,78 @@ class YandexDiskSyncEngineTest {
             assertTrue(daoA.getPendingOps(COUPLE_ID).isEmpty())
             assertSyncSuccess("B receives retried item", repositoryB.syncNow(COUPLE_ID))
             assertEquals("Не потерять", repositoryB.observeWishlistItems(COUPLE_ID).first().single().notes)
+        }
+    }
+
+    @Test
+    fun repositories_syncNotesIdeasDatesAndGamesBothWaysIncludingDeletion() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, _, _, _ ->
+            assertTrue(
+                repositoryA.addNote(
+                    coupleId = COUPLE_ID,
+                    memberUids = listOf(OWNER_A, OWNER_B),
+                    author = Partner.LYOVA,
+                    title = "Записка",
+                    body = "Привет, Уляша",
+                    category = NoteCategory.COMPLIMENT,
+                    paperTint = NotePaperTint.CREAM,
+                ).isSuccess,
+            )
+            assertTrue(
+                repositoryA.addIdea(
+                    coupleId = COUPLE_ID,
+                    memberUids = listOf(OWNER_A, OWNER_B),
+                    author = Partner.LYOVA,
+                    title = "Вечер кино",
+                    details = "Выбрать фильм вместе",
+                    category = IdeaCategory.DATE,
+                ).isSuccess,
+            )
+            assertTrue(
+                repositoryA.addSpecialDate(
+                    coupleId = COUPLE_ID,
+                    memberUids = listOf(OWNER_A, OWNER_B),
+                    title = "Наш день",
+                    epochDay = 20_100L,
+                    repeatsYearly = true,
+                    iconKey = "HEART",
+                ).isSuccess,
+            )
+            assertTrue(
+                repositoryA.addGame(
+                    coupleId = COUPLE_ID,
+                    memberUids = listOf(OWNER_A, OWNER_B),
+                    addedBy = Partner.LYOVA,
+                    title = "It Takes Two",
+                    platform = GamePlatform.PC,
+                    genre = "Приключение",
+                    coop = true,
+                    status = GameStatus.WANT_TO_PLAY,
+                ).isSuccess,
+            )
+
+            assertSyncSuccess("A publishes notes, ideas, dates and games", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("B receives notes, ideas, dates and games", repositoryB.syncNow(COUPLE_ID))
+            val note = repositoryB.observeNotes(COUPLE_ID).first().single()
+            val idea = repositoryB.observeIdeas(COUPLE_ID).first().single()
+            val specialDate = repositoryB.observeSpecialDates(COUPLE_ID).first().single()
+            val game = repositoryB.observeGames(COUPLE_ID).first().single()
+            assertEquals("Привет, Уляша", note.body)
+            assertEquals("Вечер кино", idea.title)
+            assertEquals("Наш день", specialDate.title)
+            assertEquals("It Takes Two", game.title)
+
+            assertTrue(repositoryB.deleteNote(COUPLE_ID, note.id).isSuccess)
+            assertTrue(repositoryB.deleteIdea(COUPLE_ID, idea.id).isSuccess)
+            assertTrue(repositoryB.deleteSpecialDate(COUPLE_ID, specialDate.id).isSuccess)
+            assertTrue(repositoryB.deleteGame(COUPLE_ID, game.id).isSuccess)
+            assertSyncSuccess("B publishes four deletions", repositoryB.syncNow(COUPLE_ID))
+            assertSyncSuccess("A receives four deletions", repositoryA.syncNow(COUPLE_ID))
+
+            assertTrue(repositoryA.observeNotes(COUPLE_ID).first().isEmpty())
+            assertTrue(repositoryA.observeIdeas(COUPLE_ID).first().isEmpty())
+            assertTrue(repositoryA.observeSpecialDates(COUPLE_ID).first().isEmpty())
+            assertTrue(repositoryA.observeGames(COUPLE_ID).first().isEmpty())
         }
     }
 
