@@ -392,9 +392,12 @@ class CoupleViewModel(
                     .onFailure { error ->
                         if (error is CancellationException) throw error
                         Log.w(TAG, "Background sync deferred: ${error.message}")
-                        if (!authErrorNotified && error is SyncApiException && error.httpCode in setOf(401, 403)) {
+                        val authError = generateSequence(error) { it.cause }
+                            .filterIsInstance<SyncApiException>()
+                            .firstOrNull()
+                        if (!authErrorNotified && authError != null && authError.httpCode in setOf(401, 403)) {
                             authErrorNotified = true
-                            _toastEvents.tryEmit(friendlyNetworkError(error))
+                            _toastEvents.tryEmit(friendlyNetworkError(authError))
                         }
                     }
                 if (syncRequestVersion == versionBeingSynced) break
