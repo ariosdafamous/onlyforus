@@ -299,6 +299,90 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun oldClientSnapshotKeepsLegacyHugsSeparateFromLocalNewHugs() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val localCounters = com.example.data.HugCounterState.increment(
+                "{}",
+                Partner.LYOVA,
+                "new-client-device",
+            )
+            daoA.upsertCoupleSpace(
+                couple().copy(
+                    hugCountersJson = localCounters,
+                    legacyHugCount = 0L,
+                    hugCount = 1L,
+                ),
+            )
+            // A 1.0.8 client cannot see the new CRDT hug. Its aggregate of five
+            // therefore represents five legacy hugs, not four.
+            val oldSnapshot = JSONObject()
+                .put("id", COUPLE_ID)
+                .put("hugCount", 5L)
+                .toString()
+            remote.replaceFile("$SHARED_ROOT/couple.json", oldSnapshot.toByteArray())
+
+            assertSyncSuccess("old client snapshot preserves legacy baseline", repositoryA.syncNow(COUPLE_ID))
+            val state = daoA.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(5L, state.legacyHugCount)
+            assertEquals(1L, com.example.data.HugCounterState.count(state.hugCountersJson, Partner.LYOVA))
+            assertEquals(6L, state.hugCount)
+        }
+    }
+
+    @Test
+    fun memoryPhotoReplacementClearsStaleLocalPathAndDownloadsNewPhoto() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val oldPhoto = File(ApplicationProvider.getApplicationContext<Context>().filesDir, "old-memory-photo.jpg")
+                .apply { writeBytes(byteArrayOf(1, 1, 1)) }
+            val localMemory = com.example.data.local.MemoryEntity(
+                id = "memory-photo-replacement",
+                coupleId = COUPLE_ID,
+                authorUid = OWNER_A,
+                author = "Лёва",
+                memberUidsCsv = "$OWNER_A,$OWNER_B",
+                title = "Фото",
+                story = "Старое фото",
+                epochDay = 20000L,
+                photoRemoteName = "mem_old.jpg",
+                localPhotoPath = oldPhoto.absolutePath,
+                revision = 1L,
+                createdAt = 100L,
+                updatedAt = 100L,
+            )
+            daoA.upsertMemory(localMemory)
+            val newPhotoBytes = byteArrayOf(9, 8, 7, 6)
+            remote.replaceFile("$SHARED_ROOT/media/mem_new.jpg", newPhotoBytes)
+            val memoryData = JSONObject()
+                .put("id", localMemory.id)
+                .put("authorUid", OWNER_B)
+                .put("author", "Уляша")
+                .put("memberUids", org.json.JSONArray().put(OWNER_A).put(OWNER_B))
+                .put("title", "Фото")
+                .put("story", "Новое фото")
+                .put("epochDay", 20000L)
+                .put("photoRemoteName", "mem_new.jpg")
+                .put("revision", 2L)
+                .put("createdAt", 100L)
+                .put("updatedAt", 200L)
+            val event = JSONObject()
+                .put("opId", "memory-photo-replacement-event")
+                .put("entityType", YandexDiskSyncEngine.ENTITY_MEMORY)
+                .put("data", memoryData)
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/memory-photo-replacement.json",
+                event.toString().toByteArray(),
+            )
+
+            assertSyncSuccess("memory photo replacement is applied", repositoryA.syncNow(COUPLE_ID))
+            val updated = daoA.getMemoryById(localMemory.id)!!
+            assertEquals("mem_new.jpg", updated.photoRemoteName)
+            assertTrue(updated.localPhotoPath != oldPhoto.absolutePath)
+            assertTrue(File(updated.localPhotoPath!!).isFile)
+            assertEquals(newPhotoBytes.toList(), File(updated.localPhotoPath!!).readBytes().toList())
+        }
+    }
+
+    @Test
     fun cleanInstallDoesNotAddLegacyJournalEventsOnTopOfSnapshot() = runBlocking {
         withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
             val snapshot = couple().copy(hugCount = 10L, legacyHugCount = 10L)
