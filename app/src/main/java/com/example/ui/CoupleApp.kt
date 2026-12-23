@@ -75,6 +75,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.CoupleAiRepository
+import com.example.data.CoupleDataInventory
 import com.example.data.CoupleNotificationHelper
 import com.example.data.GameDoc
 import com.example.data.GameStatus
@@ -225,6 +226,7 @@ fun CoupleApp(
             ) {
                 CoupleReadyScaffold(
                     uiState = state.data,
+                    localDataInventory = localDataInventory,
                     syncStatus = syncStatus,
                     viewModel = viewModel,
                     sessionStore = sessionStore,
@@ -241,6 +243,7 @@ fun CoupleApp(
 @Composable
 private fun CoupleReadyScaffold(
     uiState: CoupleUiState,
+    localDataInventory: CoupleDataInventory?,
     syncStatus: SyncStatus,
     viewModel: CoupleViewModel,
     sessionStore: YandexSessionStore,
