@@ -484,16 +484,18 @@ class YandexDiskSyncEngine(
             return false
         }
 
-        when (entityType) {
-            ENTITY_COUPLE -> mergeCoupleEvent(coupleId, data)
+        val applied = when (entityType) {
+            ENTITY_COUPLE -> { mergeCoupleEvent(coupleId, data); true }
             ENTITY_HUG -> mergeHugEvent(coupleId, opId, data)
-            ENTITY_NOTE -> mergeNoteEvent(coupleId, data)
-            ENTITY_IDEA -> mergeIdeaEvent(coupleId, data)
-            ENTITY_DATE -> mergeSpecialDateEvent(coupleId, data)
-            ENTITY_MEMORY -> mergeMemoryEvent(coupleId, data)
-            ENTITY_WISHLIST -> mergeWishlistEvent(coupleId, data)
-            ENTITY_GAME -> mergeGameEvent(coupleId, data)
+            ENTITY_NOTE -> { mergeNoteEvent(coupleId, data); true }
+            ENTITY_IDEA -> { mergeIdeaEvent(coupleId, data); true }
+            ENTITY_DATE -> { mergeSpecialDateEvent(coupleId, data); true }
+            ENTITY_MEMORY -> { mergeMemoryEvent(coupleId, data); true }
+            ENTITY_WISHLIST -> { mergeWishlistEvent(coupleId, data); true }
+            ENTITY_GAME -> { mergeGameEvent(coupleId, data); true }
+            else -> false
         }
+        if (!applied) return false
         dao.markEventProcessed(ProcessedEventEntity(opId, System.currentTimeMillis()))
         return true
     }
@@ -505,10 +507,10 @@ class YandexDiskSyncEngine(
         )
     }
 
-    private suspend fun mergeHugEvent(coupleId: String, opId: String, data: JSONObject) {
+    private suspend fun mergeHugEvent(coupleId: String, opId: String, data: JSONObject): Boolean {
         val hugKey = if (opId.startsWith("hug_")) opId else "hug_$opId"
-        if (dao.isEventProcessed(hugKey)) return
-        val local = dao.getCoupleSpace(coupleId) ?: return
+        if (dao.isEventProcessed(hugKey)) return true
+        val local = dao.getCoupleSpace(coupleId) ?: return false
         val sentAt = data.optLong("lastHugAt", 0L)
         val sender = data.optString("sender").ifBlank { local.lastHugBy }
         // The couple snapshot may already contain this hug's aggregate count. Only
@@ -523,6 +525,7 @@ class YandexDiskSyncEngine(
             ),
             ProcessedEventEntity(hugKey, System.currentTimeMillis()),
         )
+        return true
     }
 
     private suspend fun mergeNoteEvent(coupleId: String, data: JSONObject) {
