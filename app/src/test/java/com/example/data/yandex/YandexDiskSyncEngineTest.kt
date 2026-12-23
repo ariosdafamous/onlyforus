@@ -14,6 +14,7 @@ import com.example.data.MoodType
 import com.example.data.Partner
 import com.example.data.WishlistPriority
 import com.example.data.local.CoupleSpaceEntity
+import com.example.data.local.DateIdeaEntity
 import com.example.data.local.LoveNoteEntity
 import com.example.data.local.OnlyForUsDao
 import com.example.data.local.OnlyForUsDatabase
@@ -372,6 +373,47 @@ class YandexDiskSyncEngineTest {
             assertEquals(2L, finalState?.hugCount)
             assertSyncSuccess("A replays both counters without duplication", repositoryA.syncNow(COUPLE_ID))
             assertEquals(2L, daoB.getCoupleSpace(COUPLE_ID)?.hugCount)
+        }
+    }
+
+    @Test
+    fun sameAccountConcurrentEditsConvergeAcrossDevices() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
+            val base = DateIdeaEntity(
+                id = "same-account-race",
+                coupleId = COUPLE_ID,
+                authorUid = OWNER_A,
+                author = "Лёва",
+                memberUidsCsv = "$OWNER_A,$OWNER_B",
+                title = "Совместная идея",
+                details = "",
+                category = "DATE",
+                done = false,
+                favorite = false,
+                revision = 2L,
+                createdAt = 100L,
+                updatedAt = 2_000L,
+                deletedAt = null,
+            )
+            val stateA = base.copy(done = true, favorite = false)
+            val stateB = base.copy(done = false, favorite = true)
+            daoA.upsertIdea(stateA)
+            daoB.upsertIdea(stateB)
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/same-account-a.json",
+                ideaEvent(stateA, "same-account-a").toByteArray(),
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/same-account-b.json",
+                ideaEvent(stateB, "same-account-b").toByteArray(),
+            )
+
+            assertSyncSuccess("device A resolves concurrent same-account edits", repositoryA.syncNow(COUPLE_ID))
+            assertSyncSuccess("device B resolves concurrent same-account edits", repositoryB.syncNow(COUPLE_ID))
+            assertEquals(
+                daoA.getIdeaById(base.id)?.toString(),
+                daoB.getIdeaById(base.id)?.toString(),
+            )
         }
     }
 
@@ -1167,6 +1209,27 @@ class YandexDiskSyncEngineTest {
             ),
         )
     }
+
+    private fun ideaEvent(item: DateIdeaEntity, opId: String): String =
+        JSONObject().apply {
+            put("opId", opId)
+            put("entityType", YandexDiskSyncEngine.ENTITY_IDEA)
+            put("data", JSONObject().apply {
+                put("id", item.id)
+                put("authorUid", item.authorUid)
+                put("author", item.author)
+                put("memberUids", JSONArray(item.memberUidsCsv.split(",").filter { it.isNotBlank() }))
+                put("title", item.title)
+                put("details", item.details)
+                put("category", item.category)
+                put("done", item.done)
+                put("favorite", item.favorite)
+                put("revision", item.revision)
+                put("createdAt", item.createdAt)
+                put("updatedAt", item.updatedAt)
+                if (item.deletedAt == null) put("deletedAt", JSONObject.NULL) else put("deletedAt", item.deletedAt)
+            })
+        }.toString()
 
     private fun wishlistEvent(item: com.example.data.WishlistItemDoc, opId: String): String =
         JSONObject().apply {
