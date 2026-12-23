@@ -273,6 +273,84 @@ class CoupleBackupManagerTest {
         }
     }
 
+    private data class RestoreFixture(
+        val archive: File,
+        val memoryId: String,
+        val memoryTitle: String,
+        val originalBytes: ByteArray,
+        val remoteName: String,
+        val userId: String,
+    )
+
+    private suspend fun createBackupFixture(
+        context: Context,
+        database: OnlyForUsDatabase,
+        suffix: String,
+    ): RestoreFixture {
+        val now = System.currentTimeMillis()
+        val userId = "restore-user-$suffix"
+        val memoryId = "restore-memory-$suffix"
+        val remoteName = "mem_$suffix.jpg"
+        val memoryTitle = "Rollback"
+        val originalBytes = byteArrayOf(1, 2, 3, 4)
+        val sourceMedia = File(context.cacheDir, "restore-source-$suffix.jpg").apply {
+            writeBytes(originalBytes)
+        }
+        database.dao().upsertUserProfile(
+            UserProfileEntity(
+                userId = userId,
+                role = "LYOVA",
+                coupleId = "restore-couple-$suffix",
+                displayName = "Лёва",
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        database.dao().upsertMemory(
+            MemoryEntity(
+                id = memoryId,
+                coupleId = "restore-couple-$suffix",
+                authorUid = userId,
+                author = "Лёва",
+                memberUidsCsv = userId,
+                title = memoryTitle,
+                story = "Restore rollback test",
+                epochDay = 20001L,
+                photoRemoteName = remoteName,
+                localPhotoPath = sourceMedia.absolutePath,
+                revision = 1L,
+                createdAt = now,
+                updatedAt = now,
+            ),
+        )
+        val archive = File(context.cacheDir, "restore-fixture-$suffix.zip")
+        val exportResult = CoupleBackupManager(context, database)
+            .exportTo(Uri.fromFile(archive))
+        require(exportResult.isSuccess) {
+            "Could not create fixture archive: ${exportResult.exceptionOrNull()?.message}"
+        }
+        return RestoreFixture(
+            archive = archive,
+            memoryId = memoryId,
+            memoryTitle = memoryTitle,
+            originalBytes = originalBytes,
+            remoteName = remoteName,
+            userId = userId,
+        )
+    }
+
+    private fun restoreStagingEntries(context: Context): Set<String> =
+        context.cacheDir.listFiles()
+            .orEmpty()
+            .filter { it.name.startsWith("backup_restore_") }
+            .map { it.name }
+            .toSet()
+
+    private fun mediaRestoreEntries(directory: File): List<File> =
+        directory.listFiles()
+            .orEmpty()
+            .filter { it.name.contains(".restore-") || it.name.contains(".rollback-") }
+
     private fun rewriteBackupWithDuplicateUserProfile(source: File, destination: File) {
         val entries = linkedMapOf<String, ByteArray>()
         ZipInputStream(source.inputStream()).use { zip ->
@@ -282,84 +360,6 @@ class CoupleBackupManagerTest {
                 zip.closeEntry()
             }
         }
-
-        private data class RestoreFixture(
-            val archive: File,
-            val memoryId: String,
-            val memoryTitle: String,
-            val originalBytes: ByteArray,
-            val remoteName: String,
-            val userId: String,
-        )
-
-        private suspend fun createBackupFixture(
-            context: Context,
-            database: OnlyForUsDatabase,
-            suffix: String,
-        ): RestoreFixture {
-            val now = System.currentTimeMillis()
-            val userId = "restore-user-$suffix"
-            val memoryId = "restore-memory-$suffix"
-            val remoteName = "mem_$suffix.jpg"
-            val memoryTitle = "Rollback"
-            val originalBytes = byteArrayOf(1, 2, 3, 4)
-            val sourceMedia = File(context.cacheDir, "restore-source-$suffix.jpg").apply {
-                writeBytes(originalBytes)
-            }
-            database.dao().upsertUserProfile(
-                UserProfileEntity(
-                    userId = userId,
-                    role = "LYOVA",
-                    coupleId = "restore-couple-$suffix",
-                    displayName = "Лёва",
-                    createdAt = now,
-                    updatedAt = now,
-                ),
-            )
-            database.dao().upsertMemory(
-                MemoryEntity(
-                    id = memoryId,
-                    coupleId = "restore-couple-$suffix",
-                    authorUid = userId,
-                    author = "Лёва",
-                    memberUidsCsv = userId,
-                    title = memoryTitle,
-                    story = "Restore rollback test",
-                    epochDay = 20001L,
-                    photoRemoteName = remoteName,
-                    localPhotoPath = sourceMedia.absolutePath,
-                    revision = 1L,
-                    createdAt = now,
-                    updatedAt = now,
-                ),
-            )
-            val archive = File(context.cacheDir, "restore-fixture-$suffix.zip")
-            val exportResult = CoupleBackupManager(context, database)
-                .exportTo(Uri.fromFile(archive))
-            require(exportResult.isSuccess) {
-                "Could not create fixture archive: ${exportResult.exceptionOrNull()?.message}"
-            }
-            return RestoreFixture(
-                archive = archive,
-                memoryId = memoryId,
-                memoryTitle = memoryTitle,
-                originalBytes = originalBytes,
-                remoteName = remoteName,
-                userId = userId,
-            )
-        }
-
-        private fun restoreStagingEntries(context: Context): Set<String> =
-            context.cacheDir.listFiles()
-                .orEmpty()
-                .filter { it.name.startsWith("backup_restore_") }
-                .map { it.name }
-                .toSet()
-
-        private fun mediaRestoreEntries(directory: File): List<File> =
-            directory.listFiles()
-                .orEmpty()
-                .filter { it.name.contains(".restore-") || it.name.contains(".rollback-") }
 
         val manifestBytes = entries["manifest.json"] ?: error("backup lacks manifest")
         val manifest = JSONObject(manifestBytes.toString(Charsets.UTF_8))

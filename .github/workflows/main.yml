@@ -180,15 +180,6 @@ jobs:
           echo "CLEAN_KEY_PASS=$CLEAN_KEY_PASS" >> "$GITHUB_ENV"
           echo "CLEAN_ALIAS=$CLEAN_ALIAS" >> "$GITHUB_ENV"
 
-      - name: Upload unit test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: onlyforus-unit-test-reports
-          path: app/build/test-results/testDebugUnitTest/*.xml
-          if-no-files-found: warn
-          retention-days: 7
-
       - name: Build signed release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/onlyforus-release.jks
