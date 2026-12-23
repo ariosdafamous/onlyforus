@@ -229,7 +229,7 @@ class CoupleBackupManager(
             val backupSchemaVersion = backupManifest.optInt("schemaVersion", -1)
             require(
                 backupSchemaVersion == db.version ||
-                    (backupSchemaVersion == 6 && db.version == 7),
+                    (backupSchemaVersion in 4..6 && db.version == 7),
             ) {
                 "Резервная копия создана для другой версии базы данных. Обновите приложение или используйте совместимую копию."
             }
@@ -237,8 +237,12 @@ class CoupleBackupManager(
                 "В резервной копии отсутствуют обязательные таблицы"
             }
 
-            if (backupSchemaVersion == 6 && db.version == 7) {
-                migrateBackupSchema6To7(tables, getTableColumns(db, "couple_spaces"))
+            if (backupSchemaVersion in 4..6 && db.version == 7) {
+                migrateBackupSchemaTo7(
+                    tables,
+                    getTableColumns(db, "couple_spaces"),
+                    backupSchemaVersion,
+                )
             }
 
             val tablePayloads = mutableMapOf<String, JSONObject>()
@@ -443,39 +447,59 @@ class CoupleBackupManager(
     }
 
     /**
-     * Room migration 6 -> 7 added the two hug-counter columns. Portable backups
-     * store the physical SQLite column order, so append the same columns and
-     * preserve the old aggregate as an unattributed legacy baseline.
+     * Bring portable backups from Room v4-v6 to the current v7 table shape.
+     * v4/v5 lack homePhotoRevision + homePhotoAuthorUid; v4-v6 lack hug counters.
+     * Legacy aggregate hugCount remains intact and becomes the unattributed baseline.
      */
-    private fun migrateBackupSchema6To7(
+    private fun migrateBackupSchemaTo7(
         tables: JSONObject,
         currentCoupleColumns: List<String>,
+        backupSchemaVersion: Int,
     ) {
         val coupleSpace = tables.getJSONObject("couple_spaces")
         val columns = coupleSpace.getJSONArray("columns")
-        val names = (0 until columns.length()).map { columns.getString(it) }
-        require("hugCount" in names && "hugCountersJson" !in names && "legacyHugCount" !in names) {
-            "Структура резервной копии версии 6 не распознана."
+        val originalNames = (0 until columns.length()).map { columns.getString(it) }
+        val addedNames = buildList {
+            if (backupSchemaVersion <= 5) {
+                add("homePhotoRevision")
+                add("homePhotoAuthorUid")
+            }
+            add("hugCountersJson")
+            add("legacyHugCount")
         }
-        val hugCountIndex = names.indexOf("hugCount")
-        val migratedNames = names + listOf("hugCountersJson", "legacyHugCount")
+        require(
+            "hugCount" in originalNames &&
+                addedNames.none { it in originalNames } &&
+                (backupSchemaVersion > 5 || ("ownerUid" in originalNames && "homePhotoRemoteName" in originalNames)),
+        ) {
+            "Структура резервной копии версии $backupSchemaVersion не распознана."
+        }
+
+        val hugCountIndex = originalNames.indexOf("hugCount")
+        val ownerUidIndex = originalNames.indexOf("ownerUid")
         val rows = coupleSpace.getJSONArray("rows")
         val migratedRows = JSONArray()
-        for (index in 0 until rows.length()) {
-            val oldRow = rows.getJSONArray(index)
-            require(oldRow.length() == names.size) { "Повреждена строка couple_spaces в резервной копии." }
-            val legacyCount = oldRow.getLong(hugCountIndex).coerceAtLeast(0L)
+        for (rowIndex in 0 until rows.length()) {
+            val oldRow = rows.getJSONArray(rowIndex)
+            require(oldRow.length() == originalNames.size) {
+                "Повреждена строка couple_spaces в резервной копии."
+            }
             val migratedRow = JSONArray()
-            for (columnIndex in names.indices) migratedRow.put(oldRow.get(columnIndex))
+            for (columnIndex in originalNames.indices) migratedRow.put(oldRow.get(columnIndex))
+            if (backupSchemaVersion <= 5) {
+                migratedRow.put(0L)
+                migratedRow.put(oldRow.getString(ownerUidIndex))
+            }
             migratedRow.put("{}")
-            migratedRow.put(legacyCount)
+            migratedRow.put(oldRow.getLong(hugCountIndex).coerceAtLeast(0L))
             migratedRows.put(migratedRow)
         }
 
-        // New installs and upgraded installs can have different physical SQLite
-        // column orders. Normalize the archive to the target database's actual order.
+        val migratedNames = originalNames + addedNames
         val orderedIndices = currentCoupleColumns.map { name ->
-            migratedNames.indexOf(name).also { require(it >= 0) { "В резервной копии отсутствует столбец $name." } }
+            migratedNames.indexOf(name).also {
+                require(it >= 0) { "В резервной копии отсутствует столбец $name." }
+            }
         }
         coupleSpace.put("columns", JSONArray(currentCoupleColumns))
         val orderedRows = JSONArray()
