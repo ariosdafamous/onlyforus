@@ -288,6 +288,21 @@ class YandexDiskClientTest {
     }
 
     @Test
+    fun uploadTextImmutable_unexpectedSuccessfulStatusDoesNotAcknowledgeEvent() = runBlocking {
+        val fake = FakeHttpClient(
+            response(200, """{"href":"https://uploader.yandex.net/upload/event"}"""),
+            response(204, ""),
+        )
+
+        val error = runCatching {
+            client(fake).uploadTextImmutable("disk:/shared/changes/event.json", """{"opId":"event-1"}""")
+        }.exceptionOrNull()
+
+        assertTrue(error is SyncApiException)
+        assertEquals(502, (error as SyncApiException).httpCode)
+    }
+
+    @Test
     fun uploadTextImmutable_acceptedButNotCreatedKeepsOperationPending() = runBlocking {
         val fake = FakeHttpClient(
             response(200, """{"href":"https://uploader.yandex.net/upload/event"}"""),
