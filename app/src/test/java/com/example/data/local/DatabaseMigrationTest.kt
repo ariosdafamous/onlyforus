@@ -1,0 +1,262 @@
+package com.example.data.local
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class DatabaseMigrationTest {
+
+    @Test
+    fun upgradesVersionsOneThroughFourWithoutLosingLocalData() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        for (oldVersion in 1..4) {
+            val databaseName = "migration-v$oldVersion.db"
+            context.deleteDatabase(databaseName)
+            try {
+                createCurrentDatabaseWithFixture(context, databaseName)
+                downgradeFixtureTo(context, databaseName, oldVersion)
+
+                val migrated = Room.databaseBuilder(
+                    context,
+                    OnlyForUsDatabase::class.java,
+                    databaseName,
+                )
+                    .addMigrations(
+                        OnlyForUsDatabase.MIGRATION_1_2,
+                        OnlyForUsDatabase.MIGRATION_2_3,
+                        OnlyForUsDatabase.MIGRATION_3_4,
+                        OnlyForUsDatabase.MIGRATION_4_5,
+                    )
+                    .allowMainThreadQueries()
+                    .build()
+
+                try {
+                    val dao = migrated.dao()
+                    val space = dao.getCoupleSpace("migration-couple")
+                    assertNotNull("couple_spaces row lost upgrading v$oldVersion", space)
+                    assertEquals("owner-1", space!!.ownerUid)
+                    assertEquals(7L, space.hugCount)
+                    assertEquals(
+                        if (oldVersion == 1) 0L else 41L,
+                        space.helpPingAt,
+                    )
+                    assertEquals(
+                        if (oldVersion >= 3) "lyova-custom" else "default",
+                        space.lyovaAvatarKey,
+                    )
+                    assertEquals(
+                        if (oldVersion >= 4) "home-photo.jpg" else null,
+                        space.homePhotoRemoteName,
+                    )
+
+                    val note = dao.getNoteById("migration-note")
+                    assertNotNull("love_notes row lost upgrading v$oldVersion", note)
+                    assertEquals("Не потерять записку", note!!.title)
+
+                    val pending = dao.getPendingOps("migration-couple")
+                    assertEquals(1, pending.size)
+                    assertEquals("pending-1", pending.single().opId)
+                    assertEquals(3, pending.single().retryCount)
+                    assertTrue(dao.isEventProcessed("event-1"))
+
+                    // v1 did not contain these tables. Querying them after migration
+                    // verifies that 1→2 created both tables with the expected columns.
+                    assertNull(dao.getWishlistItemById("not-present"))
+                    assertNull(dao.getGameById("not-present"))
+                } finally {
+                    migrated.close()
+                }
+            } finally {
+                context.deleteDatabase(databaseName)
+            }
+        }
+    }
+
+    private suspend fun createCurrentDatabaseWithFixture(context: Context, databaseName: String) {
+        val database = Room.databaseBuilder(
+            context,
+            OnlyForUsDatabase::class.java,
+            databaseName,
+        ).allowMainThreadQueries().build()
+
+        try {
+            val now = 1_800_000_000_000L
+            val dao = database.dao()
+            dao.upsertCoupleSpace(
+                CoupleSpaceEntity(
+                    id = "migration-couple",
+                    ownerUid = "owner-1",
+                    memberUidsCsv = "owner-1,partner-1",
+                    startDateEpochDay = 18_000L,
+                    startDateUpdatedAt = now,
+                    lyovaMood = "happy",
+                    lyovaStatus = "Всё хорошо",
+                    lyovaMoodUpdatedAt = now,
+                    ulyashaMood = "calm",
+                    ulyashaStatus = "Спокойно",
+                    ulyashaMoodUpdatedAt = now,
+                    hugCount = 7L,
+                    lastHugBy = "owner-1",
+                    lastHugAt = now,
+                    helpPingAt = 41L,
+                    helpPingMessage = "Проверка",
+                    helpPingError = "Нет",
+                    helpPingSeenAt = 39L,
+                    lyovaAvatarKey = "lyova-custom",
+                    lyovaAvatarUpdatedAt = 42L,
+                    ulyashaAvatarKey = "ulyasha-custom",
+                    ulyashaAvatarUpdatedAt = 43L,
+                    homePhotoRemoteName = "home-photo.jpg",
+                    homePhotoLocalPath = "/tmp/home-photo.jpg",
+                    homePhotoUpdatedAt = 44L,
+                    homePhotoDeletedAt = null,
+                    revision = 8L,
+                    createdAt = now - 100L,
+                    updatedAt = now,
+                ),
+            )
+            dao.upsertNote(
+                LoveNoteEntity(
+                    id = "migration-note",
+                    coupleId = "migration-couple",
+                    authorUid = "owner-1",
+                    author = "Лёва",
+                    memberUidsCsv = "owner-1,partner-1",
+                    title = "Не потерять записку",
+                    body = "Проверка сохранности",
+                    category = "LOVE",
+                    paperTint = "rose",
+                    favorite = true,
+                    revision = 2L,
+                    createdAt = now - 50L,
+                    updatedAt = now,
+                ),
+            )
+            dao.enqueueOp(
+                PendingSyncOpEntity(
+                    opId = "pending-1",
+                    coupleId = "migration-couple",
+                    entityType = "NOTE",
+                    entityId = "migration-note",
+                    opType = "UPDATE",
+                    payloadJson = """{"title":"Не потерять записку"}""",
+                    retryCount = 3,
+                    createdAt = now,
+                ),
+            )
+            dao.markEventProcessed(ProcessedEventEntity("event-1", now))
+        } finally {
+            database.close()
+        }
+    }
+
+    private fun downgradeFixtureTo(context: Context, databaseName: String, version: Int) {
+        val database = SQLiteDatabase.openDatabase(
+            context.getDatabasePath(databaseName).absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READWRITE,
+        )
+        try {
+            val columns = mutableListOf(
+                "`id` TEXT NOT NULL",
+                "`ownerUid` TEXT NOT NULL",
+                "`memberUidsCsv` TEXT NOT NULL",
+                "`startDateEpochDay` INTEGER",
+                "`startDateUpdatedAt` INTEGER NOT NULL",
+                "`lyovaMood` TEXT",
+                "`lyovaStatus` TEXT NOT NULL",
+                "`lyovaMoodUpdatedAt` INTEGER NOT NULL",
+                "`ulyashaMood` TEXT",
+                "`ulyashaStatus` TEXT NOT NULL",
+                "`ulyashaMoodUpdatedAt` INTEGER NOT NULL",
+                "`hugCount` INTEGER NOT NULL",
+                "`lastHugBy` TEXT",
+                "`lastHugAt` INTEGER NOT NULL",
+            )
+            val copiedColumns = mutableListOf(
+                "id", "ownerUid", "memberUidsCsv", "startDateEpochDay",
+                "startDateUpdatedAt", "lyovaMood", "lyovaStatus",
+                "lyovaMoodUpdatedAt", "ulyashaMood", "ulyashaStatus",
+                "ulyashaMoodUpdatedAt", "hugCount", "lastHugBy", "lastHugAt",
+            )
+
+            if (version >= 2) {
+                // A fresh install on v2/v3 had these columns without SQL defaults.
+                columns += listOf(
+                    "`helpPingAt` INTEGER NOT NULL",
+                    "`helpPingMessage` TEXT NOT NULL",
+                    "`helpPingError` TEXT NOT NULL",
+                    "`helpPingSeenAt` INTEGER NOT NULL",
+                )
+                copiedColumns += listOf(
+                    "helpPingAt", "helpPingMessage", "helpPingError", "helpPingSeenAt",
+                )
+            }
+            if (version >= 3) {
+                columns += listOf(
+                    "`lyovaAvatarKey` TEXT NOT NULL DEFAULT 'default'",
+                    "`lyovaAvatarUpdatedAt` INTEGER NOT NULL DEFAULT 0",
+                    "`ulyashaAvatarKey` TEXT NOT NULL DEFAULT 'default'",
+                    "`ulyashaAvatarUpdatedAt` INTEGER NOT NULL DEFAULT 0",
+                )
+                copiedColumns += listOf(
+                    "lyovaAvatarKey", "lyovaAvatarUpdatedAt",
+                    "ulyashaAvatarKey", "ulyashaAvatarUpdatedAt",
+                )
+            }
+            if (version >= 4) {
+                columns += listOf(
+                    "`homePhotoRemoteName` TEXT",
+                    "`homePhotoLocalPath` TEXT",
+                    "`homePhotoUpdatedAt` INTEGER NOT NULL DEFAULT 0",
+                    "`homePhotoDeletedAt` INTEGER",
+                )
+                copiedColumns += listOf(
+                    "homePhotoRemoteName", "homePhotoLocalPath",
+                    "homePhotoUpdatedAt", "homePhotoDeletedAt",
+                )
+            }
+
+            columns += listOf(
+                "`revision` INTEGER NOT NULL",
+                "`createdAt` INTEGER NOT NULL",
+                "`updatedAt` INTEGER NOT NULL",
+                "PRIMARY KEY(`id`)",
+            )
+            copiedColumns += listOf("revision", "createdAt", "updatedAt")
+
+            database.execSQL(
+                "CREATE TABLE `couple_spaces_legacy` (${columns.joinToString(",")})",
+            )
+            val names = copiedColumns.joinToString(",") { "`$it`" }
+            database.execSQL(
+                "INSERT INTO `couple_spaces_legacy` ($names) SELECT $names FROM `couple_spaces`",
+            )
+            database.execSQL("DROP TABLE `couple_spaces`")
+            database.execSQL("ALTER TABLE `couple_spaces_legacy` RENAME TO `couple_spaces`")
+
+            if (version == 1) {
+                database.execSQL("DROP TABLE `wishlist_items`")
+                database.execSQL("DROP TABLE `games`")
+            }
+            database.execSQL("DROP TABLE IF EXISTS `room_master_table`")
+            database.version = version
+        } finally {
+            database.close()
+        }
+    }
+}
