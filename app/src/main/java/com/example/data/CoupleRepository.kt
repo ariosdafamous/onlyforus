@@ -935,9 +935,10 @@ class CoupleRepository(
     }
 
     suspend fun deleteMemory(coupleId: String, memoryId: String): Result<Unit> = try {
-        val now = System.currentTimeMillis()
         val local = dao.getMemoryById(memoryId) ?: return Result.success(Unit)
         require(local.coupleId == coupleId) { "Воспоминание принадлежит другой паре" }
+        // Keep the tombstone strictly newer so its outbox event is ordered after CREATE.
+        val now = maxOf(System.currentTimeMillis(), local.updatedAt + 1L)
         // Keep the local photo until the DELETE event reaches Disk. A queued CREATE
         // may still need this file first; deleting it here would block the whole outbox.
         val tombstone = local.copy(
