@@ -168,6 +168,54 @@ class CoupleRepository(
 
     // --- Onboarding / Pairing ---
 
+    /**
+     * Read-only inventory for the local space. Includes deleted rows and the durable
+     * outbox so the UI can show what must be preserved before any pair migration.
+     */
+    suspend fun inspectLocalData(coupleId: String): CoupleDataInventory = withContext(Dispatchers.IO) {
+        val memories = dao.getAllMemoriesForMigration(coupleId)
+        val pendingOps = dao.getPendingOps(coupleId)
+        val couple = dao.getCoupleSpace(coupleId)
+
+        fun isBackupMediaAvailable(remoteName: String?, localPath: String?): Boolean {
+            val safeName = remoteName?.takeIf {
+                it.matches(Regex("[A-Za-z0-9._-]{4,120}"))
+            }
+            val file = localPath?.takeIf { it.isNotBlank() }?.let(::File)
+            return safeName != null && file?.isFile == true
+        }
+
+        val unavailableMemoryPhotos = memories.count { memory ->
+            !memory.localPhotoPath.isNullOrBlank() &&
+                !isBackupMediaAvailable(memory.photoRemoteName, memory.localPhotoPath)
+        }
+        val unavailablePendingPhotos = pendingOps.count { op ->
+            !op.photoRemoteName.isNullOrBlank() &&
+                !isBackupMediaAvailable(op.photoRemoteName, op.photoLocalPath)
+        }
+        val unavailableHomePhoto = if (
+            couple != null &&
+            (!couple.homePhotoRemoteName.isNullOrBlank() || !couple.homePhotoLocalPath.isNullOrBlank())
+        ) {
+            if (isBackupMediaAvailable(couple.homePhotoRemoteName, couple.homePhotoLocalPath)) 0 else 1
+        } else {
+            0
+        }
+
+        CoupleDataInventory(
+            coupleId = coupleId,
+            notes = dao.countAllNotes(coupleId),
+            ideas = dao.countAllIdeas(coupleId),
+            specialDates = dao.countAllSpecialDates(coupleId),
+            memories = memories.size,
+            wishlistItems = dao.countAllWishlistItems(coupleId),
+            games = dao.countAllGames(coupleId),
+            pendingOperations = pendingOps.size,
+            pendingPhotoOperations = pendingOps.count { !it.photoRemoteName.isNullOrBlank() },
+            unavailableBackupPhotos = unavailableMemoryPhotos + unavailablePendingPhotos + unavailableHomePhoto,
+        )
+    }
+
     suspend fun createCoupleSpace(role: Partner, folderPath: String): Result<String> {
         val existingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
         if (existingCoupleId != null) {
