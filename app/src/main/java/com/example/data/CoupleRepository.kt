@@ -169,6 +169,14 @@ class CoupleRepository(
     // --- Onboarding / Pairing ---
 
     suspend fun createCoupleSpace(role: Partner, folderPath: String): Result<String> {
+        val existingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
+        if (existingCoupleId != null) {
+            return Result.failure(
+                IllegalStateException(
+                    "У этого аккаунта уже есть пространство пары. Сначала безопасно перенесите его данные, затем создавайте новое.",
+                ),
+            )
+        }
         return try {
             val now = System.currentTimeMillis()
             val code = generateCoupleCode()
@@ -230,6 +238,14 @@ class CoupleRepository(
         val code = rawCode.trim().uppercase()
         if (!code.matches(Regex("^[A-Z0-9]{6,16}$"))) {
             return Result.failure(IllegalArgumentException("Код должен состоять из 6–16 латинских букв и цифр"))
+        }
+        val existingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
+        if (existingCoupleId != null && !existingCoupleId.equals(code, ignoreCase = true)) {
+            return Result.failure(
+                IllegalStateException(
+                    "У этого аккаунта уже подключено другое пространство. Переключение заблокировано, пока его данные и очередь синхронизации не перенесены безопасно.",
+                ),
+            )
         }
         return try {
             val now = System.currentTimeMillis()
