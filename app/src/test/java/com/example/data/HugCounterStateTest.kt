@@ -44,6 +44,32 @@ class HugCounterStateTest {
     }
 
     @Test
+    fun migrationInventoryShowsHugsByPartnerDirection() {
+        val counters = HugCounterState.increment("{}", Partner.LYOVA, "lyova-phone")
+        val both = HugCounterState.increment(counters, Partner.ULYASHA, "ulyasha-phone")
+        val inventory = CoupleDataInventory(
+            coupleId = "inventory-space",
+            notes = 0,
+            ideas = 0,
+            specialDates = 0,
+            memories = 0,
+            wishlistItems = 0,
+            games = 0,
+            pendingOperations = 0,
+            pendingPhotoOperations = 0,
+            unavailableBackupPhotos = 0,
+            attributedHugCount = HugCounterState.total(both),
+            legacyHugCount = 3L,
+            hugCountersJson = both,
+        )
+
+        assertEquals(1L, inventory.lyovaHugs)
+        assertEquals(1L, inventory.ulyashaHugs)
+        assertEquals(2L, inventory.attributedHugCount)
+        assertEquals(3L, inventory.legacyHugCount)
+    }
+
+    @Test
     fun separateSpaceMigrationPreservesBothPartnerDirections() {
         val target = HugCounterState.increment("{}", Partner.LYOVA, "shared-device")
         val source = HugCounterState.increment("{}", Partner.ULYASHA, "shared-device")
