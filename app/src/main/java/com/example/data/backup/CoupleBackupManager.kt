@@ -226,7 +226,9 @@ class CoupleBackupManager(
             val data = JSONObject(payload.toString(Charsets.UTF_8))
             val tables = data.optJSONObject("tables") ?: error("В архиве нет таблиц приложения")
             val db = database.openHelper.writableDatabase
-            require(backupManifest.optInt("schemaVersion", -1) == db.version) {
+            val backupSchemaVersion = backupManifest.optInt("schemaVersion", -1)
+            val canUpgradeV6BackupToV7 = backupSchemaVersion == 6 && db.version == 7
+            require(backupSchemaVersion == db.version || canUpgradeV6BackupToV7) {
                 "Резервная копия создана для другой версии базы данных. Обновите приложение или используйте совместимую копию."
             }
             require(tableNames.all { tables.has(it) } && tables.length() == tableNames.size) {
@@ -240,12 +242,42 @@ class CoupleBackupManager(
                 val rows = tableData.getJSONArray("rows")
                 val actualColumns = getTableColumns(db, table)
                 val backupColumns = (0 until columns.length()).map { columns.getString(it) }
-                require(backupColumns == actualColumns) { "Структура таблицы $table не совпадает с текущей версией приложения" }
-                for (rowIndex in 0 until rows.length()) {
-                    val values = rows.getJSONArray(rowIndex)
-                    require(values.length() == backupColumns.size) { "Повреждена строка таблицы $table" }
+                if (canUpgradeV6BackupToV7 && table == "couple_spaces") {
+                    // Room v7 adds only these two columns. A v6 aggregate cannot be
+                    // attributed to either partner, so preserve it as legacy history.
+                    val v6Columns = actualColumns.filterNot {
+                        it == "hugCountersJson" || it == "legacyHugCount"
+                    }
+                    require(backupColumns == v6Columns) {
+                        "Структура таблицы $table не соответствует резервной копии v6"
+                    }
+                    val hugCountIndex = backupColumns.indexOf("hugCount")
+                    require(hugCountIndex >= 0) { "В резервной копии v6 отсутствует hugCount" }
+                    val upgradedRows = JSONArray()
+                    for (rowIndex in 0 until rows.length()) {
+                        val values = rows.getJSONArray(rowIndex)
+                        require(values.length() == backupColumns.size) { "Повреждена строка таблицы $table" }
+                        val upgraded = JSONArray()
+                        for (columnIndex in 0 until values.length()) {
+                            upgraded.put(values.get(columnIndex))
+                        }
+                        upgraded.put("{}")
+                        upgraded.put(values.get(hugCountIndex))
+                        upgradedRows.put(upgraded)
+                    }
+                    tablePayloads[table] = JSONObject()
+                        .put("columns", JSONArray(actualColumns))
+                        .put("rows", upgradedRows)
+                } else {
+                    require(backupColumns == actualColumns) {
+                        "Структура таблицы $table не совпадает с текущей версией приложения"
+                    }
+                    for (rowIndex in 0 until rows.length()) {
+                        val values = rows.getJSONArray(rowIndex)
+                        require(values.length() == backupColumns.size) { "Повреждена строка таблицы $table" }
+                    }
+                    tablePayloads[table] = tableData
                 }
-                tablePayloads[table] = tableData
             }
 
             val restoredMediaPaths = linkedMapOf<String, String>()
