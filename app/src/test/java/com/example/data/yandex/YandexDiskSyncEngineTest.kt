@@ -51,7 +51,7 @@ import java.io.File
 class YandexDiskSyncEngineTest {
 
     @Test
-    fun legacyClientSnapshotIsPreservedAsLegacyBaseline() = runBlocking {
+    fun legacyCoupleSnapshotDoesNotDoubleCountKnownPerPartnerHugs() = runBlocking {
         withFixture { context, dao, sessionStore ->
             val counters = com.example.data.HugCounterState.increment(
                 "{}",
@@ -66,7 +66,7 @@ class YandexDiskSyncEngineTest {
                 ),
             )
             // Exercise the public sync flow with a snapshot written by an older client.
-            // An old client snapshot has no per-device CRDT fields, so preserve its aggregate as legacy history.
+            // An older client can carry forward the aggregate from a newer snapshot.
             val oldSnapshot = JSONObject()
                 .put("id", COUPLE_ID)
                 .put("hugCount", 3L)
@@ -79,14 +79,14 @@ class YandexDiskSyncEngineTest {
             assertTrue("legacy snapshot sync failed: ${syncResult.exceptionOrNull()?.message}", syncResult.isSuccess)
 
             val merged = dao.getCoupleSpace(COUPLE_ID)!!
-            assertEquals(3L, merged.legacyHugCount)
+            assertEquals(2L, merged.legacyHugCount)
             assertEquals(1L, com.example.data.HugCounterState.count(merged.hugCountersJson, Partner.LYOVA))
-            assertEquals(4L, merged.hugCount)
+            assertEquals(3L, merged.hugCount)
         }
     }
 
     @Test
-    fun oldSnapshotLegacyBaselineIsNotReducedByLocalCrdtCounter() = runBlocking {
+    fun oldSnapshotAggregateDoesNotDoubleCountKnownCrdtCounter() = runBlocking {
         withFixture { context, dao, sessionStore ->
             val counters = com.example.data.HugCounterState.increment("{}", Partner.LYOVA, "device-a")
             dao.upsertCoupleSpace(couple().copy(
@@ -109,9 +109,9 @@ class YandexDiskSyncEngineTest {
             val result = engine(context, dao, sessionStore, remote).syncCoupleSpace(COUPLE_ID)
             assertTrue("legacy baseline sync failed: ${result.exceptionOrNull()?.message}", result.isSuccess)
             val merged = dao.getCoupleSpace(COUPLE_ID)!!
-            assertEquals(5L, merged.legacyHugCount)
+            assertEquals(4L, merged.legacyHugCount)
             assertEquals(1L, com.example.data.HugCounterState.count(merged.hugCountersJson, Partner.LYOVA))
-            assertEquals(6L, merged.hugCount)
+            assertEquals(5L, merged.hugCount)
         }
     }
 
