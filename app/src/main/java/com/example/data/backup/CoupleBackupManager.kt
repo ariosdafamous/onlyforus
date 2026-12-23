@@ -226,11 +226,19 @@ class CoupleBackupManager(
             val data = JSONObject(payload.toString(Charsets.UTF_8))
             val tables = data.optJSONObject("tables") ?: error("В архиве нет таблиц приложения")
             val db = database.openHelper.writableDatabase
-            require(backupManifest.optInt("schemaVersion", -1) == db.version) {
+            val backupSchemaVersion = backupManifest.optInt("schemaVersion", -1)
+            require(
+                backupSchemaVersion == db.version ||
+                    (backupSchemaVersion == 6 && db.version == 7),
+            ) {
                 "Резервная копия создана для другой версии базы данных. Обновите приложение или используйте совместимую копию."
             }
             require(tableNames.all { tables.has(it) } && tables.length() == tableNames.size) {
                 "В резервной копии отсутствуют обязательные таблицы"
+            }
+
+            if (backupSchemaVersion == 6 && db.version == 7) {
+                migrateBackupSchema6To7(tables)
             }
 
             val tablePayloads = mutableMapOf<String, JSONObject>()
@@ -432,6 +440,31 @@ class CoupleBackupManager(
             return Base64.decode(value.getString(BLOB_MARKER), Base64.NO_WRAP)
         }
         return value
+    }
+
+    /**
+     * Room migration 6 -> 7 added the two hug-counter columns. Portable backups
+     * store the physical SQLite column order, so append the same columns and
+     * preserve the old aggregate as an unattributed legacy baseline.
+     */
+    private fun migrateBackupSchema6To7(tables: JSONObject) {
+        val coupleSpace = tables.getJSONObject("couple_spaces")
+        val columns = coupleSpace.getJSONArray("columns")
+        val names = (0 until columns.length()).map { columns.getString(it) }
+        require("hugCount" in names && "hugCountersJson" !in names && "legacyHugCount" !in names) {
+            "Структура резервной копии версии 6 не распознана."
+        }
+        val hugCountIndex = names.indexOf("hugCount")
+        columns.put("hugCountersJson")
+        columns.put("legacyHugCount")
+        val rows = coupleSpace.getJSONArray("rows")
+        for (index in 0 until rows.length()) {
+            val row = rows.getJSONArray(index)
+            require(row.length() == names.size) { "Повреждена строка couple_spaces в резервной копии." }
+            val legacyCount = row.getLong(hugCountIndex).coerceAtLeast(0L)
+            row.put("{}")
+            row.put(legacyCount)
+        }
     }
 
     private fun getTableColumns(db: SupportSQLiteDatabase, table: String): List<String> =
