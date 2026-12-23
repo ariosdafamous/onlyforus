@@ -11,6 +11,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.example.data.local.LoveNoteEntity
+import com.example.data.local.MemoryEntity
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -93,6 +95,63 @@ class DatabaseMigrationTest {
             } finally {
                 context.deleteDatabase(databaseName)
             }
+        }
+    }
+
+    @Test
+    fun migrationInventoryIncludesSoftDeletedRows() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(
+            context,
+            OnlyForUsDatabase::class.java,
+        ).allowMainThreadQueries().build()
+
+        try {
+            val dao = database.dao()
+            dao.upsertNote(
+                LoveNoteEntity(
+                    id = "deleted-note",
+                    coupleId = "inventory-space",
+                    authorUid = "user-1",
+                    author = "Лёва",
+                    memberUidsCsv = "user-1,user-2",
+                    title = "Удалённая заметка",
+                    body = "Должна попасть в инвентаризацию",
+                    category = "LOVE",
+                    paperTint = "rose",
+                    favorite = false,
+                    revision = 2L,
+                    createdAt = 10L,
+                    updatedAt = 20L,
+                    deletedAt = 30L,
+                ),
+            )
+            dao.upsertMemory(
+                MemoryEntity(
+                    id = "deleted-memory",
+                    coupleId = "inventory-space",
+                    authorUid = "user-2",
+                    author = "Ульяша",
+                    memberUidsCsv = "user-1,user-2",
+                    title = "Удалённое воспоминание",
+                    story = "Не терять tombstone",
+                    epochDay = 20_000L,
+                    photoRemoteName = null,
+                    localPhotoPath = null,
+                    revision = 3L,
+                    createdAt = 10L,
+                    updatedAt = 20L,
+                    deletedAt = 40L,
+                ),
+            )
+
+            assertEquals(1, dao.countAllNotes("inventory-space"))
+            val memories = dao.getAllMemoriesForMigration("inventory-space")
+            assertEquals(1, memories.size)
+            assertEquals(40L, memories.single().deletedAt)
+            assertEquals(0, dao.countAllNotes("another-space"))
+        } finally {
+            database.close()
         }
     }
 
