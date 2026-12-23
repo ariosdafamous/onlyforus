@@ -4,7 +4,7 @@
 
 - Application ID: `com.aistudio.lyovaulyasha.qmrtxk`
 - Namespace: `com.example`
-- Версия релиза: `1.0.1` (versionCode 2)
+- Версия pre-release: `1.0.1` (versionCode 2)
 - Room schema: `3` в ветке avatar picker; версия 2 в main до слияния этой ветки.
 
 ## 1. Активная архитектура
@@ -30,8 +30,8 @@ Firebase-код и конфигурация старой архитектуры 
 ## 4. Сборка и подпись
 
 Workflow `.github/workflows/main.yml`:
-- запускается вручную, при push в `main`/релизные ветки и на pull request в `main`;
-- запускает unit tests и Android Lint до релизной сборки;
+- запускается вручную, при push в `main`/`pre-release/**` ветки и на pull request в `main`;
+- запускает unit tests и Android Lint до сборки pre-release;
 - подписывает APK ключом владельца репозитория;
 - проверяет SHA-256 сертификата перед публикацией artifact.
 
