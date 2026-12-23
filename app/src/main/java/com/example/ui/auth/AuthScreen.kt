@@ -54,7 +54,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -272,7 +271,7 @@ fun AuthScreen(
                         if (codeVerifier.isNotBlank()) {
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "Войди в Яндекс в браузере, скопируй показанный код из 7 цифр и вернись сюда.",
+                                text = "Войди в Яндекс в браузере, скопируй код подтверждения с открывшейся страницы и вернись сюда.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -281,13 +280,13 @@ fun AuthScreen(
                             OutlinedTextField(
                                 value = confirmationCode,
                                 onValueChange = { value ->
-                                    confirmationCode = value.filter(Char::isDigit).take(7)
+                                    confirmationCode = value.filter { it.code in 33..126 }.take(512)
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 label = { Text("Код подтверждения") },
                                 singleLine = true,
                                 enabled = !isLoading,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Button(
@@ -312,7 +311,7 @@ fun AuthScreen(
                                         },
                                     )
                                 },
-                                enabled = !isLoading && confirmationCode.length == 7,
+                                enabled = !isLoading && confirmationCode.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(50),
                             ) {
