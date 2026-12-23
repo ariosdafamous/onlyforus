@@ -1,12 +1,21 @@
 package com.example.data.yandex
 
+interface YandexSessionRepository {
+    fun getSession(): YandexSession?
+    fun saveSession(session: YandexSession)
+}
+
+fun interface YandexTokenRefresher {
+    suspend fun refreshToken(refreshToken: String): YandexOAuthTokens
+}
+
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Supplies a usable Yandex access token and safely persists rotated refresh tokens. */
 class YandexAccessTokenProvider(
-    private val sessionStore: YandexSessionStore,
-    private val oauthClient: YandexOAuthClient,
+    private val sessionStore: YandexSessionRepository,
+    private val oauthClient: YandexTokenRefresher,
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val refreshWindowMs: Long = 60_000L,
 ) {
@@ -14,7 +23,7 @@ class YandexAccessTokenProvider(
 
     suspend fun getAccessToken(): String? {
         val current = sessionStore.getSession() ?: return null
-        if (current.expiresAtMs <= 0L || current.expiresAtMs > nowMs() + refreshWindowMs) {
+        if (current.expiresAtMs > nowMs() + refreshWindowMs) {
             return current.accessToken
         }
         val refreshToken = current.refreshToken?.takeIf { it.isNotBlank() } ?: return current.accessToken
@@ -22,7 +31,7 @@ class YandexAccessTokenProvider(
         return refreshMutex.withLock {
             // Another request may have refreshed the session while this one waited.
             val latest = sessionStore.getSession() ?: return@withLock null
-            if (latest.expiresAtMs <= 0L || latest.expiresAtMs > nowMs() + refreshWindowMs) {
+            if (latest.expiresAtMs > nowMs() + refreshWindowMs) {
                 return@withLock latest.accessToken
             }
             val latestRefreshToken = latest.refreshToken?.takeIf { it.isNotBlank() }
