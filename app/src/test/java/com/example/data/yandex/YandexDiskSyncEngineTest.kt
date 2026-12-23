@@ -534,6 +534,37 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun homePhotoDeletionWinsOverActiveSnapshotWithSameVersion() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            daoA.upsertCoupleSpace(
+                couple().copy(
+                    homePhotoRemoteName = "home_old.jpg",
+                    homePhotoLocalPath = "/tmp/home_old.jpg",
+                    homePhotoRevision = 2L,
+                    homePhotoAuthorUid = OWNER_A,
+                    homePhotoDeletedAt = null,
+                ),
+            )
+            val remoteSnapshot = couple().copy(
+                homePhotoRemoteName = null,
+                homePhotoRevision = 2L,
+                homePhotoAuthorUid = OWNER_A,
+                homePhotoDeletedAt = 300L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/couple.json",
+                YandexDiskSyncEngine.serializeCoupleSnapshot(remoteSnapshot).toByteArray(),
+            )
+
+            assertSyncSuccess("home photo tombstone wins", repositoryA.syncNow(COUPLE_ID))
+            val state = daoA.getCoupleSpace(COUPLE_ID)
+            assertEquals(null, state?.homePhotoRemoteName)
+            assertEquals(300L, state?.homePhotoDeletedAt)
+            assertEquals(null, state?.homePhotoLocalPath)
+        }
+    }
+
+    @Test
     fun coupleSnapshotEqualTimestampUsesDeterministicFieldTieBreak() = runBlocking {
         withTwoRepositories { _, _, _, repositoryA, repositoryB, daoA, daoB, remote ->
             daoA.upsertCoupleSpace(
