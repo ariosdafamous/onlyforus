@@ -3,7 +3,12 @@ package com.example.data.yandex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
 class YandexPkceTest {
     @Test
     fun createVerifier_returnsBase64UrlSafeRandomValue() {
