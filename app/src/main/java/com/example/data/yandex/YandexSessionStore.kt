@@ -19,11 +19,11 @@ data class YandexSession(
     val expiresAtMs: Long = 0L,
 )
 
-class YandexSessionStore(context: Context) {
+class YandexSessionStore(context: Context) : YandexSessionRepository {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun saveSession(session: YandexSession) {
+    override fun saveSession(session: YandexSession) {
         val encryptedToken = encrypt(session.accessToken)
         val encryptedRefreshToken = session.refreshToken
             ?.takeIf { it.isNotBlank() }
@@ -38,7 +38,7 @@ class YandexSessionStore(context: Context) {
             .apply()
     }
 
-    fun getSession(): YandexSession? {
+    override fun getSession(): YandexSession? {
         val encrypted = prefs.getString(KEY_TOKEN_ENC, null) ?: return null
         val userId = prefs.getString(KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: return null
         val token = decrypt(encrypted) ?: return null
