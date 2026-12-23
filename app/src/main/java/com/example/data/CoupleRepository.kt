@@ -19,6 +19,8 @@ import com.example.data.local.UserProfileEntity
 import com.example.data.local.WishlistItemEntity
 import com.example.data.yandex.CoupleSyncScheduler
 import com.example.data.yandex.YandexDiskClient
+import com.example.data.yandex.YandexAccessTokenProvider
+import com.example.data.yandex.YandexOAuthClient
 import com.example.data.yandex.YandexDiskSyncEngine
 import com.example.data.yandex.YandexSessionStore
 import kotlinx.coroutines.CancellationException
@@ -43,8 +45,10 @@ class CoupleRepository(
     val sessionStore: YandexSessionStore,
     private val currentUserId: String,
     private val database: OnlyForUsDatabase = OnlyForUsDatabase.getInstance(appContext),
+    private val accessTokenProvider: YandexAccessTokenProvider =
+        YandexAccessTokenProvider(sessionStore, YandexOAuthClient(appContext)),
     private val diskClient: YandexDiskClient =
-        YandexDiskClient(tokenProvider = { sessionStore.getAccessToken() }),
+        YandexDiskClient(tokenProvider = { accessTokenProvider.getAccessToken() }),
     private val syncEngine: YandexDiskSyncEngine =
         YandexDiskSyncEngine(appContext, dao, diskClient, sessionStore),
     private val backgroundSyncEnqueuer: (String) -> Unit =
