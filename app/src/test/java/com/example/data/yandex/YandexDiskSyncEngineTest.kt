@@ -558,9 +558,9 @@ class YandexDiskSyncEngineTest {
 
             assertSyncSuccess("home photo tombstone wins", repositoryA.syncNow(COUPLE_ID))
             val state = daoA.getCoupleSpace(COUPLE_ID)
-            assertEquals(null, state?.homePhotoRemoteName)
+            assertNull(state?.homePhotoRemoteName)
             assertEquals(300L, state?.homePhotoDeletedAt)
-            assertEquals(null, state?.homePhotoLocalPath)
+            assertNull(state?.homePhotoLocalPath)
         }
     }
 
