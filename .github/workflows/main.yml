@@ -36,6 +36,11 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up Gradle dependency cache
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+
       - name: Install Android SDK
         run: |
           SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)
@@ -73,7 +78,18 @@ jobs:
       - name: Run unit tests, Android lint, and debug build
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest lintDebug assembleDebug --no-configuration-cache
+          for attempt in 1 2 3; do
+            echo "Gradle validation attempt ${attempt}/3"
+            if ./gradlew testDebugUnitTest lintDebug assembleDebug --no-configuration-cache; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay=$((attempt * 30))
+              echo "Gradle validation failed; retrying in ${delay}s (transient dependency/network errors may clear)"
+              sleep "$delay"
+            fi
+          done
+          exit 1
 
       - name: Upload unit test reports
         if: always()
