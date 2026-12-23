@@ -256,6 +256,38 @@ class YandexDiskClientTest {
     }
 
     @Test
+    fun uploadTextImmutable_putConflictWithIdenticalContentIsSuccessful() = runBlocking {
+        val payload = """{"opId":"event-1"}"""
+        val fake = FakeHttpClient(
+            response(200, """{"href":"https://uploader.yandex.net/upload/event"}"""),
+            response(409, """{"error":"ConflictError","message":"Already exists"}"""),
+            response(200, """{"href":"https://download.yandex.net/event"}"""),
+            response(200, payload),
+        )
+
+        client(fake).uploadTextImmutable("disk:/shared/changes/event.json", payload)
+
+        assertEquals(4, fake.requests.size)
+        assertEquals("PUT", fake.requests[1].method)
+        assertEquals("/v1/disk/resources/download", fake.requests[2].url.encodedPath)
+    }
+
+    @Test
+    fun uploadTextImmutable_conflictWithoutVisibleFileRemainsRetryable() = runBlocking {
+        val fake = FakeHttpClient(
+            response(409, """{"error":"ConflictError","message":"Already exists"}"""),
+            response(404, """{"error":"NotFoundError","message":"Not visible yet"}"""),
+        )
+
+        val error = runCatching {
+            client(fake).uploadTextImmutable("disk:/shared/changes/event.json", """{"opId":"event-1"}""")
+        }.exceptionOrNull()
+
+        assertTrue(error is SyncApiException)
+        assertEquals(503, (error as SyncApiException).httpCode)
+    }
+
+    @Test
     fun uploadTextImmutable_acceptedButNotCreatedKeepsOperationPending() = runBlocking {
         val fake = FakeHttpClient(
             response(200, """{"href":"https://uploader.yandex.net/upload/event"}"""),
