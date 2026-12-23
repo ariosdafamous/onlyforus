@@ -116,6 +116,47 @@ class YandexOAuthClient(
             }
         }
 
+    suspend fun refreshToken(refreshToken: String): YandexOAuthTokens =
+        withContext(Dispatchers.IO) {
+            require(refreshToken.isNotBlank()) { "Не найден refresh-токен Яндекс OAuth" }
+            // Yandex documents client_id/client_secret as additional parameters for refresh.
+            // A mobile public client must never embed client_secret in the APK.
+            val body = FormBody.Builder()
+                .add("grant_type", "refresh_token")
+                .add("refresh_token", refreshToken)
+                .add("client_id", clientId)
+                .build()
+            val request = Request.Builder()
+                .url("https://$OAUTH_HOST/token")
+                .header("Accept", "application/json")
+                .post(body)
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                val json = runCatching { JSONObject(raw) }.getOrNull()
+                if (!response.isSuccessful) {
+                    val description = json?.optString("error_description")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: json?.optString("error")?.takeIf { it.isNotBlank() }
+                        ?: "Ошибка обновления токена Яндекс OAuth (${response.code})"
+                    throw SyncApiException(response.code, description)
+                }
+                val result = json ?: throw SyncApiException(502, "Яндекс OAuth вернул некорректный ответ")
+                val accessToken = result.optString("access_token").takeIf { it.isNotBlank() }
+                    ?: throw SyncApiException(502, "Яндекс OAuth не вернул access_token")
+                val expiresIn = result.optLong("expires_in", 0L)
+                if (expiresIn <= 0L) {
+                    throw SyncApiException(502, "Яндекс OAuth не вернул срок действия токена")
+                }
+                YandexOAuthTokens(
+                    accessToken = accessToken,
+                    refreshToken = result.optString("refresh_token").takeIf { it.isNotBlank() } ?: refreshToken,
+                    expiresInSeconds = expiresIn,
+                )
+            }
+        }
+
     private fun getDeviceId(): String =
         appContext.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE).let { prefs ->
             prefs.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString().also {
