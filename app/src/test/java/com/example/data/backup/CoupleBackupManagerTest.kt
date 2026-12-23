@@ -456,9 +456,9 @@ class CoupleBackupManagerTest {
         val rows = coupleSpace.getJSONArray("rows")
         for (rowIndex in 0 until rows.length()) {
             val row = rows.getJSONArray(rowIndex)
-            removeIndices.forEach(row::remove)
+            removeIndices.forEach { columnIndex -> row.remove(columnIndex) }
         }
-        removeIndices.forEach(columns::remove)
+        removeIndices.forEach { columnIndex -> columns.remove(columnIndex) }
 
         val updatedData = data.toString().toByteArray(Charsets.UTF_8)
         manifest.put("schemaVersion", 6)
