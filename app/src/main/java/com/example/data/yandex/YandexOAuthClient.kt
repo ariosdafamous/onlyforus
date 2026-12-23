@@ -47,22 +47,10 @@ class YandexOAuthClient(
     }
 
     fun createAuthAttempt(): YandexAuthAttempt {
-        val verifierBytes = ByteArray(32).also(SecureRandom()::nextBytes)
-        val verifier = Base64.encodeToString(
-            verifierBytes,
-            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
-        )
-        val challenge = Base64.encodeToString(
-            MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)),
-            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
-        )
-        val deviceId = appContext.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE)
-            .let { prefs ->
-                prefs.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString().also {
-                    prefs.edit().putString(KEY_DEVICE_ID, it).apply()
-                }
-            }
-        val model = Build.MODEL.orEmpty().take(100).ifBlank { "Android" }
+        val verifier = YandexPkce.createVerifier()
+        val challenge = YandexPkce.createChallenge(verifier)
+        val deviceId = getDeviceId()
+        val model = getDeviceName()
 
         val url = okhttp3.HttpUrl.Builder()
             .scheme("https")
@@ -93,6 +81,8 @@ class YandexOAuthClient(
                 .add("grant_type", "authorization_code")
                 .add("code", cleanCode)
                 .add("client_id", clientId)
+                .add("device_id", getDeviceId())
+                .add("device_name", getDeviceName())
                 .add("code_verifier", codeVerifier)
                 .build()
             val request = Request.Builder()
@@ -126,10 +116,35 @@ class YandexOAuthClient(
             }
         }
 
+    private fun getDeviceId(): String =
+        appContext.getSharedPreferences(DEVICE_PREFS, Context.MODE_PRIVATE).let { prefs ->
+            prefs.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString().also {
+                prefs.edit().putString(KEY_DEVICE_ID, it).apply()
+            }
+        }
+
+    private fun getDeviceName(): String = Build.MODEL.orEmpty().take(100).ifBlank { "Android" }
+
     companion object {
         const val REDIRECT_URI = "https://oauth.yandex.ru/verification_code"
         private const val OAUTH_HOST = "oauth.yandex.ru"
         private const val DEVICE_PREFS = "onlyforus_yandex_oauth_device"
         private const val KEY_DEVICE_ID = "device_id"
     }
+}
+
+internal object YandexPkce {
+    fun createVerifier(): String {
+        val bytes = ByteArray(32).also(SecureRandom()::nextBytes)
+        return Base64.encodeToString(
+            bytes,
+            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
+        )
+    }
+
+    fun createChallenge(verifier: String): String =
+        Base64.encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)),
+            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP,
+        )
 }
