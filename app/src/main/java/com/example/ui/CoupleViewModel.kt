@@ -204,7 +204,7 @@ class CoupleViewModel(
             networkAvailable.value = hasInternet
             if (hasInternet) {
                 viewModelScope.launch {
-                    currentReady?.coupleId?.takeIf { it.isNotBlank() }?.let(::triggerBackgroundSync)
+                    currentReady?.coupleId?.takeIf { it.isNotBlank() }?.let { coupleId -> triggerBackgroundSync(coupleId) }
                 }
             }
         }
