@@ -269,19 +269,23 @@ class YandexDiskSyncEngineTest {
                 "$SHARED_ROOT/couple.json",
                 YandexDiskSyncEngine.serializeCoupleSnapshot(snapshot).toByteArray(),
             )
-            val event = JSONObject()
-                .put("opId", "hug_legacy-clock-skew")
-                .put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
-                .put(
-                    "data",
-                    JSONObject()
-                        .put("sender", Partner.ULYASHA.name)
-                        .put("lastHugAt", 400L),
+            // Two older events are already represented by the snapshot. The third
+            // event has a skewed timestamp but is present in the append-only journal.
+            listOf("hug_legacy-old-1", "hug_legacy-old-2", "hug_legacy-clock-skew").forEachIndexed { index, opId ->
+                val event = JSONObject()
+                    .put("opId", opId)
+                    .put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
+                    .put(
+                        "data",
+                        JSONObject()
+                            .put("sender", Partner.ULYASHA.name)
+                            .put("lastHugAt", if (index == 2) 400L else 450L + index),
+                    )
+                remote.replaceFile(
+                    "$SHARED_ROOT/changes/$opId.json",
+                    event.toString().toByteArray(),
                 )
-            remote.replaceFile(
-                "$SHARED_ROOT/changes/hug_legacy-clock-skew.json",
-                event.toString().toByteArray(),
-            )
+            }
 
             assertSyncSuccess("legacy event with older timestamp is still counted", repositoryA.syncNow(COUPLE_ID))
             assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.legacyHugCount)
@@ -291,6 +295,62 @@ class YandexDiskSyncEngineTest {
             assertSyncSuccess("replayed legacy event is not counted twice", repositoryA.syncNow(COUPLE_ID))
             assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.legacyHugCount)
             assertEquals(3L, daoA.getCoupleSpace(COUPLE_ID)?.hugCount)
+        }
+    }
+
+    @Test
+    fun cleanInstallDoesNotAddLegacyJournalEventsOnTopOfSnapshot() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val snapshot = couple().copy(hugCount = 10L, legacyHugCount = 10L)
+            remote.replaceFile(
+                "$SHARED_ROOT/couple.json",
+                YandexDiskSyncEngine.serializeCoupleSnapshot(snapshot).toByteArray(),
+            )
+            repeat(10) { index ->
+                val opId = "hug_legacy-history-$index"
+                val event = JSONObject()
+                    .put("opId", opId)
+                    .put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
+                    .put("data", JSONObject().put("sender", Partner.LYOVA.name).put("lastHugAt", 100L + index))
+                remote.replaceFile(
+                    "$SHARED_ROOT/changes/$opId.json",
+                    event.toString().toByteArray(),
+                )
+            }
+
+            assertSyncSuccess("clean install pulls existing legacy journal", repositoryA.syncNow(COUPLE_ID))
+            val state = daoA.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(10L, state.legacyHugCount)
+            assertEquals(10L, state.hugCount)
+        }
+    }
+
+    @Test
+    fun oldClientSnapshotAndLegacyJournalAreReconciledWithoutAddition() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            // A 1.0.8 snapshot has only hugCount. Its journal contains the same
+            // eleven events, including the latest hug from the old client.
+            val oldSnapshot = JSONObject()
+                .put("id", COUPLE_ID)
+                .put("hugCount", 11L)
+                .toString()
+            remote.replaceFile("$SHARED_ROOT/couple.json", oldSnapshot.toByteArray())
+            repeat(11) { index ->
+                val opId = "hug_old-client-$index"
+                val event = JSONObject()
+                    .put("opId", opId)
+                    .put("entityType", YandexDiskSyncEngine.ENTITY_HUG)
+                    .put("data", JSONObject().put("sender", Partner.ULYASHA.name).put("lastHugAt", 200L + index))
+                remote.replaceFile(
+                    "$SHARED_ROOT/changes/$opId.json",
+                    event.toString().toByteArray(),
+                )
+            }
+
+            assertSyncSuccess("mixed-version sync reconciles old snapshot and events", repositoryA.syncNow(COUPLE_ID))
+            val state = daoA.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(11L, state.legacyHugCount)
+            assertEquals(11L, state.hugCount)
         }
     }
 
