@@ -138,6 +138,58 @@ class YandexDiskSyncEngineTest {
     }
 
     @Test
+    fun failedPendingPhotoDoesNotBlockOtherUploadsOrPullingPartnerChanges() = runBlocking {
+        withTwoRepositories { context, _, _, repositoryA, _, daoA, _, remote ->
+            val missingPhoto = File(context.cacheDir, "missing-outbox-photo.jpg")
+            daoA.enqueueOp(
+                PendingSyncOpEntity(
+                    opId = "pending-missing-photo",
+                    coupleId = COUPLE_ID,
+                    entityType = "MEMORY",
+                    entityId = "memory-with-missing-photo",
+                    opType = "CREATE",
+                    payloadJson = """{"opId":"pending-missing-photo","entityType":"MEMORY","data":{"id":"memory-with-missing-photo"}}""",
+                    photoLocalPath = missingPhoto.absolutePath,
+                    photoRemoteName = "mem_missing.jpg",
+                    createdAt = 10L,
+                ),
+            )
+            daoA.enqueueOp(
+                PendingSyncOpEntity(
+                    opId = "pending-valid-note",
+                    coupleId = COUPLE_ID,
+                    entityType = "NOTE",
+                    entityId = "note-valid",
+                    opType = "CREATE",
+                    payloadJson = """{"opId":"pending-valid-note","entityType":"NOTE","data":{"id":"note-valid"}}""",
+                    createdAt = 20L,
+                ),
+            )
+            val incoming = wishlistItem(
+                id = "partner-change-during-outbox-error",
+                authorUid = OWNER_B,
+                title = "Изменение партнёра",
+                revision = 1L,
+                updatedAt = 500L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/partner-incoming.json",
+                wishlistEvent(incoming.toDoc(), "partner-incoming").toByteArray(),
+            )
+
+            val result = repositoryA.syncNow(COUPLE_ID)
+
+            assertTrue(result.isFailure)
+            val remaining = daoA.getPendingOps(COUPLE_ID)
+            assertEquals(listOf("pending-missing-photo"), remaining.map { it.opId })
+            assertTrue(daoA.isEventProcessed("pending-valid-note"))
+            assertTrue(remote.fileCount("$SHARED_ROOT/changes") >= 2)
+            assertEquals("Изменение партнёра", daoA.getWishlistItemById(incoming.id)?.title)
+            assertFalse(missingPhoto.exists())
+        }
+    }
+
+    @Test
     fun malformedAndUnsupportedRemoteEventsRemainUnprocessedAndCanBeRetried() = runBlocking {
         withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
             remote.replaceFile(
