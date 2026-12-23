@@ -75,6 +75,32 @@ class YandexAccessTokenProviderTest {
     }
 
     @Test
+    fun expiredAccessTokenWithoutRefreshToken_returnsNull() = runBlocking {
+        val provider = YandexAccessTokenProvider(
+            sessionStore = FakeSessionRepository(
+                YandexSession("user", "login", "name", "expired-access", null, 5_000L),
+            ),
+            oauthClient = YandexTokenRefresher { error("Refresh must not run") },
+            nowMs = { 10_000L },
+        )
+
+        assertNull(provider.getAccessToken())
+    }
+
+    @Test
+    fun legacySessionWithoutKnownExpiry_keepsExistingAccessToken() = runBlocking {
+        val provider = YandexAccessTokenProvider(
+            sessionStore = FakeSessionRepository(
+                YandexSession("user", "login", "name", "legacy-access", null, 0L),
+            ),
+            oauthClient = YandexTokenRefresher { error("Refresh must not run") },
+            nowMs = { 10_000L },
+        )
+
+        assertEquals("legacy-access", provider.getAccessToken())
+    }
+
+    @Test
     fun missingSession_returnsNull() = runBlocking {
         val provider = YandexAccessTokenProvider(
             sessionStore = FakeSessionRepository(null),
