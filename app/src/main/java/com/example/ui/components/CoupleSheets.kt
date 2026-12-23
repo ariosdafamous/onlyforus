@@ -872,8 +872,12 @@ fun ProfileSwitcherSheet(
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 Text(
-                                    "Объятия по отдельным счётчикам: ${localDataInventory.attributedHugCount}; " +
-                                        "старые неразобранные: ${localDataInventory.legacyHugCount}",
+                                    "Лёва обнял Ульяшу: ${localDataInventory.lyovaHugs}; " +
+                                        "Ульяша обняла Лёву: ${localDataInventory.ulyashaHugs}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "Старые неразобранные объятия: ${localDataInventory.legacyHugCount}",
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 Text(
