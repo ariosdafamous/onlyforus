@@ -140,7 +140,7 @@ class YandexDiskSyncEngineTest {
             assertSyncSuccess("repaired event is applied on retry", repositoryA.syncNow(COUPLE_ID))
             assertEquals("Восстановленное событие", daoA.getWishlistItemById(recovered.id)?.title)
             assertTrue(daoA.isEventProcessed("recovered-event"))
-            assertTrue(daoA.isEventProcessed("000_malformed"))
+            assertFalse(daoA.isEventProcessed("000_malformed"))
             assertFalse(daoA.isEventProcessed("001_missing_data"))
             assertFalse(daoA.isEventProcessed("002_unknown_type"))
         }
