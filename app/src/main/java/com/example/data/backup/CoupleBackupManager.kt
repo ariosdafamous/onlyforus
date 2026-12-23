@@ -258,11 +258,13 @@ class CoupleBackupManager(
                         val values = rows.getJSONArray(rowIndex)
                         require(values.length() == backupColumns.size) { "Повреждена строка таблицы $table" }
                         val upgraded = JSONArray()
-                        for (columnIndex in 0 until values.length()) {
-                            upgraded.put(values.get(columnIndex))
+                        actualColumns.forEach { column ->
+                            when (column) {
+                                "hugCountersJson" -> upgraded.put("{}")
+                                "legacyHugCount" -> upgraded.put(values.get(hugCountIndex))
+                                else -> upgraded.put(values.get(backupColumns.indexOf(column)))
+                            }
                         }
-                        upgraded.put("{}")
-                        upgraded.put(values.get(hugCountIndex))
                         upgradedRows.put(upgraded)
                     }
                     tablePayloads[table] = JSONObject()
