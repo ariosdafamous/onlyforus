@@ -70,7 +70,11 @@ object GithubUpdateManager {
         }
     }
 
-    fun downloadAndInstall(context: Context, release: GithubRelease): Boolean {
+    fun downloadAndInstall(
+        context: Context,
+        release: GithubRelease,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): Boolean {
         val request = Request.Builder()
             .url(release.downloadUrl)
             .header("User-Agent", "OnlyForUs-Android")
@@ -80,11 +84,34 @@ object GithubUpdateManager {
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Не удалось скачать APK: HTTP ${response.code}")
             val body = response.body ?: error("GitHub вернул пустой APK")
-            if (body.contentLength() > 0L && body.contentLength() > 100L * 1024L * 1024L) {
+            val totalBytes = body.contentLength()
+            if (totalBytes > 100L * 1024L * 1024L) {
                 error("Размер APK превышает 100 МБ")
             }
+
+            var downloadedBytes = 0L
+            var lastReportedBytes = 0L
+            onProgress(0L, totalBytes)
             body.byteStream().use { input ->
-                apk.outputStream().use { output -> input.copyTo(output) }
+                apk.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                        downloadedBytes += count
+                        if (downloadedBytes - lastReportedBytes >= 256L * 1024L) {
+                            onProgress(downloadedBytes, totalBytes)
+                            lastReportedBytes = downloadedBytes
+                        }
+                    }
+                }
+            }
+            onProgress(downloadedBytes, totalBytes)
+            if (downloadedBytes == 0L) error("GitHub вернул пустой APK")
+            if (totalBytes > 0L && downloadedBytes != totalBytes) {
+                apk.delete()
+                error("APK скачан не полностью. Попробуй ещё раз.")
             }
         }
 

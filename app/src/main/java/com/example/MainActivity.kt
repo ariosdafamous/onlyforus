@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,6 +79,8 @@ private fun AppContent(
     var updateMessage by remember { mutableStateOf<String?>(null) }
     var isCheckingUpdates by remember { mutableStateOf(false) }
     var isInstallingUpdate by remember { mutableStateOf(false) }
+    var downloadedBytes by remember { mutableStateOf(0L) }
+    var totalDownloadBytes by remember { mutableStateOf(-1L) }
 
     fun checkForUpdates(showStatus: Boolean) {
         if (isCheckingUpdates) return
@@ -103,10 +106,17 @@ private fun AppContent(
         val release = availableUpdate ?: return
         if (isInstallingUpdate) return
         isInstallingUpdate = true
+        downloadedBytes = 0L
+        totalDownloadBytes = -1L
         updateScope.launch {
             try {
                 val installerStarted = withContext(Dispatchers.IO) {
-                    GithubUpdateManager.downloadAndInstall(context.applicationContext, release)
+                    GithubUpdateManager.downloadAndInstall(context.applicationContext, release) { downloaded, total ->
+                        updateScope.launch(Dispatchers.Main.immediate) {
+                            downloadedBytes = downloaded
+                            totalDownloadBytes = total
+                        }
+                    }
                 }
                 availableUpdate = null
                 if (!installerStarted) {
@@ -197,6 +207,26 @@ private fun AppContent(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (totalDownloadBytes > 0L) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (downloadedBytes.toFloat() / totalDownloadBytes.toFloat()).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier,
+                            )
+                            Text(
+                                text = "${formatBytes(downloadedBytes)} из ${formatBytes(totalDownloadBytes)} · ${(downloadedBytes * 100 / totalDownloadBytes).coerceIn(0L, 100L)}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            LinearProgressIndicator()
+                            Text(
+                                text = "${formatBytes(downloadedBytes)} скачано",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             },
@@ -228,5 +258,14 @@ private fun AppContent(
                 TextButton(onClick = { updateMessage = null }) { Text("Закрыть") }
             },
         )
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    val megabytes = bytes / (1024f * 1024f)
+    return if (megabytes < 1f) {
+        "${(bytes / 1024f).toInt()} КБ"
+    } else {
+        String.format(java.util.Locale.getDefault(), "%.1f МБ", megabytes)
     }
 }
