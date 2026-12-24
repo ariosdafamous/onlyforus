@@ -101,6 +101,7 @@ import com.example.data.PartnerAvatars
 import com.example.data.SyncStatus
 import com.example.ui.AiTextUiState
 import com.example.ui.GigaChatConfigUiState
+import com.example.ui.PairMigrationUiState
 import com.example.ui.theme.ThemeStyle
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -108,6 +109,7 @@ import com.example.ui.theme.ThemeStyle
 fun ProfileSwitcherSheet(
     coupleId: String,
     localDataInventory: CoupleDataInventory?,
+    pairMigrationState: PairMigrationUiState?,
     memberCount: Int,
     activePartner: Partner,
     lyovaAvatarKey: String,
@@ -130,6 +132,7 @@ fun ProfileSwitcherSheet(
     onCreatePair: (Partner, String) -> Unit,
     onJoinPair: (String, Partner, String) -> Unit,
     onInspectLocalData: (String) -> Unit,
+    onStartSpaceMigration: (String, String) -> Unit,
     onSignOut: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDismiss: () -> Unit,
@@ -145,6 +148,7 @@ fun ProfileSwitcherSheet(
     var restoreBackupUri by remember { mutableStateOf<Uri?>(null) }
     var showPairManagement by remember { mutableStateOf(false) }
     var inviteCodeDraft by remember { mutableStateOf("") }
+    var migrationTargetDraft by remember { mutableStateOf("") }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -900,6 +904,51 @@ fun ProfileSwitcherSheet(
                                     )
                                 }
                             }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Перенос в пространство Лёвы",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "Данные текущего пространства ($coupleId) можно перенести в общее пространство. " +
+                                    "Старое пространство остаётся на месте. Реальный перенос пока отключён: " +
+                                    "сначала нужны перенос фото, слияние конфликтов и восстановление после сбоя.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = migrationTargetDraft,
+                                onValueChange = { migrationTargetDraft = it.uppercase().filter { char -> char.isLetterOrDigit() }.take(16) },
+                                label = { Text("Код пространства, куда переносим") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("migration_target_code_input"),
+                            )
+                            Button(
+                                onClick = { onStartSpaceMigration(coupleId, migrationTargetDraft) },
+                                enabled = false,
+                                modifier = Modifier.fillMaxWidth().testTag("start_space_migration_button"),
+                            ) { Text("Перенести данные (пока недоступно)") }
+                            pairMigrationState?.let { state ->
+                                Text(
+                                    if (state.isRunning) "Перенос выполняется…"
+                                    else "Этап: ${state.stage ?: "—"}. ${state.message}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                state.journal?.let { journal ->
+                                    Text(
+                                        "Заметки: ${journal.notesMerged}, идеи: ${journal.ideasMerged}, даты: ${journal.datesMerged}, " +
+                                            "воспоминания: ${journal.memoriesMerged}, желания: ${journal.wishlistMerged}, игры: ${journal.gamesMerged}; " +
+                                            "очередь: ${journal.outboxRewired}; фото в ожидании: ${journal.mediaPending}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                            Text(
+                                "Создание новой пары и присоединение к другой паре заблокированы: " +
+                                    "текущее пространство не удаляется и не переключается.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                             OutlinedTextField(
                                 value = inviteCodeDraft,
                                 onValueChange = { inviteCodeDraft = it.uppercase().filter { char -> char.isLetterOrDigit() }.take(16) },
@@ -923,7 +972,7 @@ fun ProfileSwitcherSheet(
                                     showPairManagement = false
                                     onJoinPair(inviteCodeDraft, activePartner, folderDraft)
                                 },
-                                enabled = inviteCodeDraft.length in 6..16 && folderDraft.isNotBlank(),
+                                enabled = false,
                                 modifier = Modifier.testTag("join_pair_button"),
                             ) { Text("Присоединиться") }
                             TextButton(
@@ -931,7 +980,7 @@ fun ProfileSwitcherSheet(
                                     showPairManagement = false
                                     onCreatePair(activePartner, folderDraft)
                                 },
-                                enabled = folderDraft.isNotBlank(),
+                                enabled = false,
                                 modifier = Modifier.testTag("create_pair_button"),
                             ) { Text("Создать новую пару") }
                         }

@@ -242,6 +242,8 @@ class CoupleViewModel(
     private val setupState = MutableStateFlow(SetupBusyState())
     private val _localDataInventory = MutableStateFlow<CoupleDataInventory?>(null)
     val localDataInventory: StateFlow<CoupleDataInventory?> = _localDataInventory
+    private val _pairMigrationState = MutableStateFlow<PairMigrationUiState?>(null)
+    val pairMigrationState: StateFlow<PairMigrationUiState?> = _pairMigrationState
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
@@ -462,6 +464,37 @@ class CoupleViewModel(
                 .onFailure { error ->
                     if (error is CancellationException) throw error
                     _toastEvents.tryEmit(error.localizedMessage ?: "Не удалось проверить локальные данные")
+                }
+        }
+    }
+
+    fun startSpaceMigration(sourceCoupleId: String, targetCoupleId: String) {
+        if (_pairMigrationState.value?.isRunning == true) return
+        _pairMigrationState.value = PairMigrationUiState(
+            isRunning = true,
+            stage = null,
+            message = "Перенос начат…",
+            journal = null,
+        )
+        viewModelScope.launch {
+            runCatching { repository.migrateCoupleSpace(sourceCoupleId, targetCoupleId) }
+                .onSuccess { result ->
+                    _pairMigrationState.value = PairMigrationUiState(
+                        isRunning = false,
+                        stage = result.stage,
+                        message = result.message,
+                        journal = result.journal,
+                    )
+                    _toastEvents.tryEmit(result.message)
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _pairMigrationState.value = PairMigrationUiState(
+                        isRunning = false,
+                        stage = null,
+                        message = error.localizedMessage ?: "Не удалось выполнить перенос",
+                        journal = null,
+                    )
                 }
         }
     }

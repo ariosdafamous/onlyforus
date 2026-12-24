@@ -38,6 +38,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.security.SecureRandom
 import java.util.UUID
+import com.example.data.migration.PairMigrationResult
+import com.example.data.migration.PairSpaceMigrator
 
 class CoupleRepository(
     private val appContext: Context,
@@ -172,6 +174,9 @@ class CoupleRepository(
      * Read-only inventory for the local space. Includes deleted rows and the durable
      * outbox so the UI can show what must be preserved before any pair migration.
      */
+    suspend fun migrateCoupleSpace(sourceCoupleId: String, targetCoupleId: String): PairMigrationResult =
+        PairSpaceMigrator(database, dao).migrate(sourceCoupleId, targetCoupleId)
+
     suspend fun inspectLocalData(coupleId: String): CoupleDataInventory = withContext(Dispatchers.IO) {
         val memories = dao.getAllMemoriesForMigration(coupleId)
         val pendingOps = dao.getPendingOps(coupleId)

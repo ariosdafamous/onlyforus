@@ -135,6 +135,7 @@ fun CoupleApp(
     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val localDataInventory by viewModel.localDataInventory.collectAsStateWithLifecycle()
+    val pairMigrationState by viewModel.pairMigrationState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -549,6 +550,7 @@ private fun CoupleReadyScaffold(
         ProfileSwitcherSheet(
             coupleId = uiState.coupleId,
             localDataInventory = localDataInventory,
+            pairMigrationState = pairMigrationState,
             memberCount = uiState.memberCount,
             activePartner = uiState.activePartner,
             lyovaAvatarKey = uiState.couple.lyovaAvatarKey,
@@ -576,6 +578,7 @@ private fun CoupleReadyScaffold(
             onCreatePair = viewModel::createCoupleSpace,
             onJoinPair = viewModel::joinCoupleSpace,
             onInspectLocalData = viewModel::inspectLocalData,
+            onStartSpaceMigration = viewModel::startSpaceMigration,
             onSignOut = onSignOut,
             onCheckUpdates = onCheckUpdates,
             onDismiss = {
