@@ -1,0 +1,225 @@
+diff --git a/app/src/main/java/com/example/data/CoupleRepository.kt b/app/src/main/java/com/example/data/CoupleRepository.kt
+index 8937e96..1152a73 100644
+--- a/app/src/main/java/com/example/data/CoupleRepository.kt
++++ b/app/src/main/java/com/example/data/CoupleRepository.kt
+@@ -38,6 +38,8 @@ import java.io.File
+ import java.io.FileOutputStream
+ import java.security.SecureRandom
+ import java.util.UUID
++import com.example.data.migration.PairMigrationResult
++import com.example.data.migration.PairSpaceMigrator
+ 
+ class CoupleRepository(
+     private val appContext: Context,
+@@ -172,6 +174,9 @@ class CoupleRepository(
+      * Read-only inventory for the local space. Includes deleted rows and the durable
+      * outbox so the UI can show what must be preserved before any pair migration.
+      */
++    suspend fun migrateCoupleSpace(sourceCoupleId: String, targetCoupleId: String): PairMigrationResult =
++        PairSpaceMigrator(database, dao).migrate(sourceCoupleId, targetCoupleId)
++
+     suspend fun inspectLocalData(coupleId: String): CoupleDataInventory = withContext(Dispatchers.IO) {
+         val memories = dao.getAllMemoriesForMigration(coupleId)
+         val pendingOps = dao.getPendingOps(coupleId)
+diff --git a/app/src/main/java/com/example/ui/CoupleApp.kt b/app/src/main/java/com/example/ui/CoupleApp.kt
+index 9e8c5cd..fc70c71 100644
+--- a/app/src/main/java/com/example/ui/CoupleApp.kt
++++ b/app/src/main/java/com/example/ui/CoupleApp.kt
+@@ -135,6 +135,7 @@ fun CoupleApp(
+     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
+     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+     val localDataInventory by viewModel.localDataInventory.collectAsStateWithLifecycle()
++    val pairMigrationState by viewModel.pairMigrationState.collectAsStateWithLifecycle()
+     val lifecycleOwner = LocalLifecycleOwner.current
+ 
+     DisposableEffect(lifecycleOwner, viewModel) {
+@@ -549,6 +550,7 @@ private fun CoupleReadyScaffold(
+         ProfileSwitcherSheet(
+             coupleId = uiState.coupleId,
+             localDataInventory = localDataInventory,
++            pairMigrationState = pairMigrationState,
+             memberCount = uiState.memberCount,
+             activePartner = uiState.activePartner,
+             lyovaAvatarKey = uiState.couple.lyovaAvatarKey,
+@@ -576,6 +578,7 @@ private fun CoupleReadyScaffold(
+             onCreatePair = viewModel::createCoupleSpace,
+             onJoinPair = viewModel::joinCoupleSpace,
+             onInspectLocalData = viewModel::inspectLocalData,
++            onStartSpaceMigration = viewModel::startSpaceMigration,
+             onSignOut = onSignOut,
+             onCheckUpdates = onCheckUpdates,
+             onDismiss = {
+diff --git a/app/src/main/java/com/example/ui/CoupleViewModel.kt b/app/src/main/java/com/example/ui/CoupleViewModel.kt
+index ed38d22..bf6f440 100644
+--- a/app/src/main/java/com/example/ui/CoupleViewModel.kt
++++ b/app/src/main/java/com/example/ui/CoupleViewModel.kt
+@@ -242,6 +242,8 @@ class CoupleViewModel(
+     private val setupState = MutableStateFlow(SetupBusyState())
+     private val _localDataInventory = MutableStateFlow<CoupleDataInventory?>(null)
+     val localDataInventory: StateFlow<CoupleDataInventory?> = _localDataInventory
++    private val _pairMigrationState = MutableStateFlow<PairMigrationUiState?>(null)
++    val pairMigrationState: StateFlow<PairMigrationUiState?> = _pairMigrationState
+     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
+ 
+@@ -466,6 +468,37 @@ class CoupleViewModel(
+         }
+     }
+ 
++    fun startSpaceMigration(sourceCoupleId: String, targetCoupleId: String) {
++        if (_pairMigrationState.value?.isRunning == true) return
++        _pairMigrationState.value = PairMigrationUiState(
++            isRunning = true,
++            stage = null,
++            message = "Перенос начат…",
++            journal = null,
++        )
++        viewModelScope.launch {
++            runCatching { repository.migrateCoupleSpace(sourceCoupleId, targetCoupleId) }
++                .onSuccess { result ->
++                    _pairMigrationState.value = PairMigrationUiState(
++                        isRunning = false,
++                        stage = result.stage,
++                        message = result.message,
++                        journal = result.journal,
++                    )
++                    _toastEvents.tryEmit(result.message)
++                }
++                .onFailure { error ->
++                    if (error is CancellationException) throw error
++                    _pairMigrationState.value = PairMigrationUiState(
++                        isRunning = false,
++                        stage = null,
++                        message = error.localizedMessage ?: "Не удалось выполнить перенос",
++                        journal = null,
++                    )
++                }
++        }
++    }
++
+     // --- Onboarding ---
+ 
+     fun createCoupleSpace(role: Partner, folderPath: String) {
+diff --git a/app/src/main/java/com/example/ui/PairMigrationUiState.kt b/app/src/main/java/com/example/ui/PairMigrationUiState.kt
+new file mode 100644
+index 0000000..f2c43fd
+--- /dev/null
++++ b/app/src/main/java/com/example/ui/PairMigrationUiState.kt
+@@ -0,0 +1,11 @@
++package com.example.ui
++
++import com.example.data.migration.MigrationJournal
++
++/** Состояние запуска переноса данных между локальными пространствами пары. */
++data class PairMigrationUiState(
++    val isRunning: Boolean,
++    val stage: String?,
++    val message: String,
++    val journal: MigrationJournal?,
++)
+diff --git a/app/src/main/java/com/example/ui/components/CoupleSheets.kt b/app/src/main/java/com/example/ui/components/CoupleSheets.kt
+index ac4da25..0619e73 100644
+--- a/app/src/main/java/com/example/ui/components/CoupleSheets.kt
++++ b/app/src/main/java/com/example/ui/components/CoupleSheets.kt
+@@ -101,6 +101,7 @@ import com.example.data.PartnerAvatars
+ import com.example.data.SyncStatus
+ import com.example.ui.AiTextUiState
+ import com.example.ui.GigaChatConfigUiState
++import com.example.ui.PairMigrationUiState
+ import com.example.ui.theme.ThemeStyle
+ 
+ @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@@ -108,6 +109,7 @@ import com.example.ui.theme.ThemeStyle
+ fun ProfileSwitcherSheet(
+     coupleId: String,
+     localDataInventory: CoupleDataInventory?,
++    pairMigrationState: PairMigrationUiState?,
+     memberCount: Int,
+     activePartner: Partner,
+     lyovaAvatarKey: String,
+@@ -130,6 +132,7 @@ fun ProfileSwitcherSheet(
+     onCreatePair: (Partner, String) -> Unit,
+     onJoinPair: (String, Partner, String) -> Unit,
+     onInspectLocalData: (String) -> Unit,
++    onStartSpaceMigration: (String, String) -> Unit,
+     onSignOut: () -> Unit,
+     onCheckUpdates: () -> Unit,
+     onDismiss: () -> Unit,
+@@ -145,6 +148,7 @@ fun ProfileSwitcherSheet(
+     var restoreBackupUri by remember { mutableStateOf<Uri?>(null) }
+     var showPairManagement by remember { mutableStateOf(false) }
+     var inviteCodeDraft by remember { mutableStateOf("") }
++    var migrationTargetDraft by remember { mutableStateOf("") }
+ 
+     val exportBackupLauncher = rememberLauncherForActivityResult(
+         contract = ActivityResultContracts.CreateDocument("application/zip"),
+@@ -900,6 +904,51 @@ fun ProfileSwitcherSheet(
+                                     )
+                                 }
+                             }
++                            Spacer(Modifier.height(4.dp))
++                            Text(
++                                "Перенос в пространство Лёвы",
++                                style = MaterialTheme.typography.titleSmall,
++                            )
++                            Text(
++                                "Данные текущего пространства ($coupleId) можно перенести в общее пространство. " +
++                                    "Старое пространство остаётся на месте. Реальный перенос пока отключён: " +
++                                    "сначала нужны перенос фото, слияние конфликтов и восстановление после сбоя.",
++                                style = MaterialTheme.typography.bodySmall,
++                                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                            )
++                            OutlinedTextField(
++                                value = migrationTargetDraft,
++                                onValueChange = { migrationTargetDraft = it.uppercase().filter { char -> char.isLetterOrDigit() }.take(16) },
++                                label = { Text("Код пространства, куда переносим") },
++                                singleLine = true,
++                                modifier = Modifier.fillMaxWidth().testTag("migration_target_code_input"),
++                            )
++                            Button(
++                                onClick = { onStartSpaceMigration(coupleId, migrationTargetDraft) },
++                                enabled = false,
++                                modifier = Modifier.fillMaxWidth().testTag("start_space_migration_button"),
++                            ) { Text("Перенести данные (пока недоступно)") }
++                            pairMigrationState?.let { state ->
++                                Text(
++                                    if (state.isRunning) "Перенос выполняется…"
++                                    else "Этап: ${state.stage ?: "—"}. ${state.message}",
++                                    style = MaterialTheme.typography.bodySmall,
++                                )
++                                state.journal?.let { journal ->
++                                    Text(
++                                        "Заметки: ${journal.notesMerged}, идеи: ${journal.ideasMerged}, даты: ${journal.datesMerged}, " +
++                                            "воспоминания: ${journal.memoriesMerged}, желания: ${journal.wishlistMerged}, игры: ${journal.gamesMerged}; " +
++                                            "очередь: ${journal.outboxRewired}; фото в ожидании: ${journal.mediaPending}",
++                                        style = MaterialTheme.typography.bodySmall,
++                                    )
++                                }
++                            }
++                            Text(
++                                "Создание новой пары и присоединение к другой паре заблокированы: " +
++                                    "текущее пространство не удаляется и не переключается.",
++                                style = MaterialTheme.typography.bodySmall,
++                                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                            )
+                             OutlinedTextField(
+                                 value = inviteCodeDraft,
+                                 onValueChange = { inviteCodeDraft = it.uppercase().filter { char -> char.isLetterOrDigit() }.take(16) },
+@@ -923,7 +972,7 @@ fun ProfileSwitcherSheet(
+                                     showPairManagement = false
+                                     onJoinPair(inviteCodeDraft, activePartner, folderDraft)
+                                 },
+-                                enabled = inviteCodeDraft.length in 6..16 && folderDraft.isNotBlank(),
++                                enabled = false,
+                                 modifier = Modifier.testTag("join_pair_button"),
+                             ) { Text("Присоединиться") }
+                             TextButton(
+@@ -931,7 +980,7 @@ fun ProfileSwitcherSheet(
+                                     showPairManagement = false
+                                     onCreatePair(activePartner, folderDraft)
+                                 },
+-                                enabled = folderDraft.isNotBlank(),
++                                enabled = false,
+                                 modifier = Modifier.testTag("create_pair_button"),
+                             ) { Text("Создать новую пару") }
+                         }
