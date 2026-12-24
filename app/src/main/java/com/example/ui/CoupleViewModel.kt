@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CoupleRepository
+import com.example.data.CoupleDataInventory
 import com.example.data.CoupleSpaceDoc
 import com.example.data.DateIdeaDoc
 import com.example.data.DateUtils
@@ -239,6 +240,10 @@ class CoupleViewModel(
 
     private val filters = MutableStateFlow(FilterState())
     private val setupState = MutableStateFlow(SetupBusyState())
+    private val _localDataInventory = MutableStateFlow<CoupleDataInventory?>(null)
+    val localDataInventory: StateFlow<CoupleDataInventory?> = _localDataInventory
+    private val _pairMigrationState = MutableStateFlow<PairMigrationUiState?>(null)
+    val pairMigrationState: StateFlow<PairMigrationUiState?> = _pairMigrationState
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
@@ -451,6 +456,49 @@ class CoupleViewModel(
         }
     }
 
+    fun inspectLocalData(coupleId: String) {
+        _localDataInventory.value = null
+        viewModelScope.launch {
+            runCatching { repository.inspectLocalData(coupleId) }
+                .onSuccess { _localDataInventory.value = it }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _toastEvents.tryEmit(error.localizedMessage ?: "Не удалось проверить локальные данные")
+                }
+        }
+    }
+
+    fun startSpaceMigration(sourceCoupleId: String, targetCoupleId: String) {
+        if (_pairMigrationState.value?.isRunning == true) return
+        _pairMigrationState.value = PairMigrationUiState(
+            isRunning = true,
+            stage = null,
+            message = "Перенос начат…",
+            journal = null,
+        )
+        viewModelScope.launch {
+            runCatching { repository.migrateCoupleSpace(sourceCoupleId, targetCoupleId) }
+                .onSuccess { result ->
+                    _pairMigrationState.value = PairMigrationUiState(
+                        isRunning = false,
+                        stage = result.stage,
+                        message = result.message,
+                        journal = result.journal,
+                    )
+                    _toastEvents.tryEmit(result.message)
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _pairMigrationState.value = PairMigrationUiState(
+                        isRunning = false,
+                        stage = null,
+                        message = error.localizedMessage ?: "Не удалось выполнить перенос",
+                        journal = null,
+                    )
+                }
+        }
+    }
+
     // --- Onboarding ---
 
     fun createCoupleSpace(role: Partner, folderPath: String) {
@@ -461,10 +509,9 @@ class CoupleViewModel(
                 setupState.value = SetupBusyState()
                 _toastEvents.tryEmit("Пространство создано! Отправьте приглашение на папку и код партнёру")
             } else {
-                setupState.value = SetupBusyState(
-                    isBusy = false,
-                    errorMessage = result.exceptionOrNull()?.localizedMessage ?: "Не удалось создать пространство",
-                )
+                val message = result.exceptionOrNull()?.localizedMessage ?: "Не удалось создать пространство"
+                setupState.value = SetupBusyState(isBusy = false, errorMessage = message)
+                if (currentReady != null) _toastEvents.tryEmit(message)
             }
         }
     }
@@ -477,11 +524,10 @@ class CoupleViewModel(
                 setupState.value = SetupBusyState()
                 _toastEvents.tryEmit("Вы успешно подключились к паре!")
             } else {
-                setupState.value = SetupBusyState(
-                    isBusy = false,
-                    errorMessage = result.exceptionOrNull()?.localizedMessage
-                        ?: "Не удалось подключиться. Проверьте код и общую папку на Яндекс Диске.",
-                )
+                val message = result.exceptionOrNull()?.localizedMessage
+                    ?: "Не удалось подключиться. Проверьте код и общую папку на Яндекс Диске."
+                setupState.value = SetupBusyState(isBusy = false, errorMessage = message)
+                if (currentReady != null) _toastEvents.tryEmit(message)
             }
         }
     }

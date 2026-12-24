@@ -38,6 +38,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.security.SecureRandom
 import java.util.UUID
+import com.example.data.migration.PairMigrationResult
+import com.example.data.migration.PairSpaceMigrator
 
 class CoupleRepository(
     private val appContext: Context,
@@ -168,12 +170,75 @@ class CoupleRepository(
 
     // --- Onboarding / Pairing ---
 
+    /**
+     * Read-only inventory for the local space. Includes deleted rows and the durable
+     * outbox so the UI can show what must be preserved before any pair migration.
+     */
+    suspend fun migrateCoupleSpace(sourceCoupleId: String, targetCoupleId: String): PairMigrationResult =
+        PairSpaceMigrator(database, dao).migrate(sourceCoupleId, targetCoupleId)
+
+    suspend fun inspectLocalData(coupleId: String): CoupleDataInventory = withContext(Dispatchers.IO) {
+        val memories = dao.getAllMemoriesForMigration(coupleId)
+        val pendingOps = dao.getPendingOps(coupleId)
+        val couple = dao.getCoupleSpace(coupleId)
+
+        fun isBackupMediaAvailable(remoteName: String?, localPath: String?): Boolean {
+            val safeName = remoteName?.takeIf {
+                it.matches(Regex("[A-Za-z0-9._-]{4,120}"))
+            }
+            val file = localPath?.takeIf { it.isNotBlank() }?.let(::File)
+            return safeName != null && file?.isFile == true
+        }
+
+        val unavailableMemoryPhotos = memories.count { memory ->
+            (!memory.photoRemoteName.isNullOrBlank() || !memory.localPhotoPath.isNullOrBlank()) &&
+                !isBackupMediaAvailable(memory.photoRemoteName, memory.localPhotoPath)
+        }
+        val unavailablePendingPhotos = pendingOps.count { op ->
+            (!op.photoRemoteName.isNullOrBlank() || !op.photoLocalPath.isNullOrBlank()) &&
+                !isBackupMediaAvailable(op.photoRemoteName, op.photoLocalPath)
+        }
+        val unavailableHomePhoto = if (
+            couple != null &&
+            (!couple.homePhotoRemoteName.isNullOrBlank() || !couple.homePhotoLocalPath.isNullOrBlank())
+        ) {
+            if (isBackupMediaAvailable(couple.homePhotoRemoteName, couple.homePhotoLocalPath)) 0 else 1
+        } else {
+            0
+        }
+
+        CoupleDataInventory(
+            coupleId = coupleId,
+            notes = dao.countAllNotes(coupleId),
+            ideas = dao.countAllIdeas(coupleId),
+            specialDates = dao.countAllSpecialDates(coupleId),
+            memories = memories.size,
+            wishlistItems = dao.countAllWishlistItems(coupleId),
+            games = dao.countAllGames(coupleId),
+            pendingOperations = pendingOps.size,
+            pendingPhotoOperations = pendingOps.count {
+                !it.photoRemoteName.isNullOrBlank() || !it.photoLocalPath.isNullOrBlank()
+            },
+            unavailableBackupPhotos = unavailableMemoryPhotos + unavailablePendingPhotos + unavailableHomePhoto,
+            attributedHugCount = couple?.let { HugCounterState.total(it.hugCountersJson) } ?: 0L,
+            legacyHugCount = couple?.legacyHugCount ?: 0L,
+            hugCountersJson = couple?.hugCountersJson ?: "{}",
+        )
+    }
+
     suspend fun createCoupleSpace(role: Partner, folderPath: String): Result<String> {
+        val existingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
+        if (existingCoupleId != null) {
+            return Result.failure(
+                IllegalStateException(
+                    "У этого аккаунта уже есть пространство пары. Сначала безопасно перенесите его данные, затем создавайте новое.",
+                ),
+            )
+        }
         return try {
             val now = System.currentTimeMillis()
             val code = generateCoupleCode()
             val normalizedFolder = YandexSessionStore.normalizeDiskFolderPath(folderPath)
-            sessionStore.setSharedFolderPath(normalizedFolder)
 
             val coupleEntity = CoupleSpaceEntity(
                 id = code,
@@ -215,6 +280,9 @@ class CoupleRepository(
                 )
                 enqueueCoupleEvent(code, coupleEntity)
             }
+            // Commit the session folder only after remote initialization and the local
+            // profile transaction both succeed. Failed setup must not redirect later syncs.
+            withContext(Dispatchers.IO) { sessionStore.setSharedFolderPath(normalizedFolder) }
             enqueueBackgroundSync(code)
             syncNow(code)
             Result.success(code)
@@ -231,9 +299,28 @@ class CoupleRepository(
         if (!code.matches(Regex("^[A-Z0-9]{6,16}$"))) {
             return Result.failure(IllegalArgumentException("Код должен состоять из 6–16 латинских букв и цифр"))
         }
+        val existingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
+        val requestedFolder = runCatching {
+            YandexSessionStore.normalizeDiskFolderPath(folderPath)
+        }.getOrNull()
+        val currentFolder = sessionStore.getSharedFolderPath()
+        if (
+            existingCoupleId != null &&
+            (
+                !existingCoupleId.equals(code, ignoreCase = true) ||
+                    requestedFolder == null ||
+                    !requestedFolder.equals(currentFolder, ignoreCase = true)
+                )
+        ) {
+            return Result.failure(
+                IllegalStateException(
+                    "У этого аккаунта уже подключено пространство. Нельзя менять его код или папку, пока данные и очередь синхронизации не перенесены безопасно.",
+                ),
+            )
+        }
         return try {
             val now = System.currentTimeMillis()
-            var normalizedFolder = YandexSessionStore.normalizeDiskFolderPath(folderPath)
+            var normalizedFolder = requestedFolder ?: YandexSessionStore.normalizeDiskFolderPath(folderPath)
 
             // Yandex mounts an accepted shared folder into each account independently.
             // Try the entered path first, then locate the folder by the invite code.
@@ -273,8 +360,6 @@ class CoupleRepository(
                     ),
                 )
             }
-            sessionStore.setSharedFolderPath(normalizedFolder)
-
             val existingLocal = dao.getCoupleSpace(resolvedCoupleId)
             val members = buildSet {
                 existingLocal?.memberUidsCsv?.split(",")?.filter { it.isNotBlank() }?.let(::addAll)
@@ -324,6 +409,9 @@ class CoupleRepository(
                 )
                 enqueueCoupleEvent(resolvedCoupleId, coupleEntity)
             }
+            // Keep the previous session path until the invite and local transaction
+            // have both been validated and committed.
+            withContext(Dispatchers.IO) { sessionStore.setSharedFolderPath(normalizedFolder) }
             enqueueBackgroundSync(resolvedCoupleId)
             syncNow(resolvedCoupleId)
             Result.success(resolvedCoupleId)

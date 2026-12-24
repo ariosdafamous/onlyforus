@@ -91,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.DateUtils
+import com.example.data.CoupleDataInventory
 import com.example.data.IdeaCategory
 import com.example.data.MoodType
 import com.example.data.NoteCategory
@@ -100,12 +101,15 @@ import com.example.data.PartnerAvatars
 import com.example.data.SyncStatus
 import com.example.ui.AiTextUiState
 import com.example.ui.GigaChatConfigUiState
+import com.example.ui.PairMigrationUiState
 import com.example.ui.theme.ThemeStyle
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ProfileSwitcherSheet(
     coupleId: String,
+    localDataInventory: CoupleDataInventory?,
+    pairMigrationState: PairMigrationUiState?,
     memberCount: Int,
     activePartner: Partner,
     lyovaAvatarKey: String,
@@ -125,6 +129,10 @@ fun ProfileSwitcherSheet(
     onAvatarChange: (Partner, String) -> Unit,
     onPickStartDate: () -> Unit,
     onCodeCopied: () -> Unit,
+    onCreatePair: (Partner, String) -> Unit,
+    onJoinPair: (String, Partner, String) -> Unit,
+    onInspectLocalData: (String) -> Unit,
+    onStartSpaceMigration: (String, String) -> Unit,
     onSignOut: () -> Unit,
     onCheckUpdates: () -> Unit,
     onDismiss: () -> Unit,
@@ -138,6 +146,9 @@ fun ProfileSwitcherSheet(
     var gigaChatKeyDraft by remember { mutableStateOf("") }
     var showGigaChatKey by remember { mutableStateOf(false) }
     var restoreBackupUri by remember { mutableStateOf<Uri?>(null) }
+    var showPairManagement by remember { mutableStateOf(false) }
+    var inviteCodeDraft by remember { mutableStateOf("") }
+    var migrationTargetDraft by remember { mutableStateOf("") }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
@@ -530,6 +541,18 @@ fun ProfileSwitcherSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    showPairManagement = true
+                    onInspectLocalData(coupleId)
+                },
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth().testTag("manage_pair_button"),
+            ) {
+                Text("Управление парой: создать или присоединиться")
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
 
             Surface(
@@ -822,6 +845,150 @@ fun ProfileSwitcherSheet(
                 modifier = Modifier.fillMaxWidth().testTag("check_updates_button"),
             ) {
                 Text("Проверить обновления")
+            }
+
+            if (showPairManagement) {
+                AlertDialog(
+                    onDismissRequest = { showPairManagement = false },
+                    title = { Text("Управление парой") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                "Текущий код пары: $coupleId. Переключение другого пространства пока заблокировано, чтобы не потерять данные и очередь синхронизации.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (localDataInventory == null) {
+                                Text(
+                                    "Проверяем локальные записи и очередь синхронизации…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            } else {
+                                Text(
+                                    "Локальные данные (включая удалённые записи): " +
+                                        "${localDataInventory.totalRecords} записей",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "Заметки: ${localDataInventory.notes}; идеи: ${localDataInventory.ideas}; " +
+                                        "даты: ${localDataInventory.specialDates}; воспоминания: ${localDataInventory.memories}; " +
+                                        "желания: ${localDataInventory.wishlistItems}; игры: ${localDataInventory.games}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "Лёва обнял Ульяшу: ${localDataInventory.lyovaHugs}; " +
+                                        "Ульяша обняла Лёву: ${localDataInventory.ulyashaHugs}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "Старые неразобранные объятия: ${localDataInventory.legacyHugCount}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                Text(
+                                    "Операций в очереди синхронизации: ${localDataInventory.pendingOperations}; " +
+                                        "с фото: ${localDataInventory.pendingPhotoOperations}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                if (localDataInventory.unavailableBackupPhotos > 0) {
+                                    Text(
+                                        "Не готовы к резервному копированию фото: ${localDataInventory.unavailableBackupPhotos}. " +
+                                            "Сначала восстановите эти файлы или завершите их синхронизацию.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                } else {
+                                    Text(
+                                        "Проверка локальных файлов фото для резервной копии пройдена. Это ещё не проверка облачной копии.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Перенос в пространство Лёвы",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(
+                                "Данные текущего пространства ($coupleId) можно перенести в общее пространство. " +
+                                    "Старое пространство остаётся на месте. Реальный перенос пока отключён: " +
+                                    "сначала нужны перенос фото, слияние конфликтов и восстановление после сбоя.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = migrationTargetDraft,
+                                onValueChange = { migrationTargetDraft = it.uppercase().filter { char -> char.isLetterOrDigit() }.take(16) },
+                                label = { Text("Код пространства, куда переносим") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("migration_target_code_input"),
+                            )
+                            Button(
+                                onClick = { onStartSpaceMigration(coupleId, migrationTargetDraft) },
+                                enabled = false,
+                                modifier = Modifier.fillMaxWidth().testTag("start_space_migration_button"),
+                            ) { Text("Перенести данные (пока недоступно)") }
+                            pairMigrationState?.let { state ->
+                                Text(
+                                    if (state.isRunning) "Перенос выполняется…"
+                                    else "Этап: ${state.stage ?: "—"}. ${state.message}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                state.journal?.let { journal ->
+                                    Text(
+                                        "Заметки: ${journal.notesMerged}, идеи: ${journal.ideasMerged}, даты: ${journal.datesMerged}, " +
+                                            "воспоминания: ${journal.memoriesMerged}, желания: ${journal.wishlistMerged}, игры: ${journal.gamesMerged}; " +
+                                            "очередь: ${journal.outboxRewired}; фото в ожидании: ${journal.mediaPending}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                            Text(
+                                "Создание новой пары и присоединение к другой паре заблокированы: " +
+                                    "текущее пространство не удаляется и не переключается.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = inviteCodeDraft,
+                                onValueChange = { inviteCodeDraft = it.uppercase().filter { char -> char.isLetterOrDigit() }.take(16) },
+                                label = { Text("Код пары, к которой подключиться") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("pair_invite_code_input"),
+                            )
+                            OutlinedTextField(
+                                value = folderDraft,
+                                onValueChange = { folderDraft = it },
+                                label = { Text("Путь общей папки Яндекс Диска") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("pair_folder_path_input"),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Column(horizontalAlignment = Alignment.End) {
+                            TextButton(
+                                onClick = {
+                                    showPairManagement = false
+                                    onJoinPair(inviteCodeDraft, activePartner, folderDraft)
+                                },
+                                enabled = false,
+                                modifier = Modifier.testTag("join_pair_button"),
+                            ) { Text("Присоединиться") }
+                            TextButton(
+                                onClick = {
+                                    showPairManagement = false
+                                    onCreatePair(activePartner, folderDraft)
+                                },
+                                enabled = false,
+                                modifier = Modifier.testTag("create_pair_button"),
+                            ) { Text("Создать новую пару") }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showPairManagement = false }) { Text("Отмена") }
+                    },
+                )
             }
 
             restoreBackupUri?.let { uri ->

@@ -75,6 +75,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
 import com.example.data.CoupleAiRepository
+import com.example.data.CoupleDataInventory
 import com.example.data.CoupleNotificationHelper
 import com.example.data.GameDoc
 import com.example.data.GameStatus
@@ -133,6 +134,8 @@ fun CoupleApp(
 ) {
     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val localDataInventory by viewModel.localDataInventory.collectAsStateWithLifecycle()
+    val pairMigrationState by viewModel.pairMigrationState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -224,6 +227,8 @@ fun CoupleApp(
             ) {
                 CoupleReadyScaffold(
                     uiState = state.data,
+                    localDataInventory = localDataInventory,
+                    pairMigrationState = pairMigrationState,
                     syncStatus = syncStatus,
                     viewModel = viewModel,
                     sessionStore = sessionStore,
@@ -240,6 +245,8 @@ fun CoupleApp(
 @Composable
 private fun CoupleReadyScaffold(
     uiState: CoupleUiState,
+    localDataInventory: CoupleDataInventory?,
+    pairMigrationState: PairMigrationUiState?,
     syncStatus: SyncStatus,
     viewModel: CoupleViewModel,
     sessionStore: YandexSessionStore,
@@ -544,6 +551,8 @@ private fun CoupleReadyScaffold(
     if (showProfileSheet) {
         ProfileSwitcherSheet(
             coupleId = uiState.coupleId,
+            localDataInventory = localDataInventory,
+            pairMigrationState = pairMigrationState,
             memberCount = uiState.memberCount,
             activePartner = uiState.activePartner,
             lyovaAvatarKey = uiState.couple.lyovaAvatarKey,
@@ -568,6 +577,10 @@ private fun CoupleReadyScaffold(
             onCodeCopied = {
                 viewModel.notifyCodeCopied()
             },
+            onCreatePair = viewModel::createCoupleSpace,
+            onJoinPair = viewModel::joinCoupleSpace,
+            onInspectLocalData = viewModel::inspectLocalData,
+            onStartSpaceMigration = viewModel::startSpaceMigration,
             onSignOut = onSignOut,
             onCheckUpdates = onCheckUpdates,
             onDismiss = {
