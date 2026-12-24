@@ -175,6 +175,56 @@ class YandexDiskClient(
         }
     }
 
+    /**
+     * Publishes an immutable journal event. A retry never overwrites an existing path:
+     * an existing file is accepted only when its bytes match the queued payload.
+     */
+    suspend fun uploadTextImmutable(remotePath: String, content: String) = withContext(Dispatchers.IO) {
+        val href = try {
+            getUploadHref(remotePath, overwrite = false)
+        } catch (error: SyncApiException) {
+            if (error.httpCode != 409) throw error
+            confirmExistingText(remotePath, content)
+            return@withContext
+        }
+
+        val body = content.toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder().url(href).put(body).build()
+        httpClient.newCall(request).execute().use { response ->
+            when (response.code) {
+                201 -> Unit
+                202 -> throw SyncApiException(
+                    503,
+                    "Яндекс Диск принял событие, но ещё не подтвердил его сохранение. Операция оставлена в очереди.",
+                )
+                409 -> confirmExistingText(remotePath, content)
+                else -> {
+                    if (response.isSuccessful) {
+                        throw SyncApiException(
+                            502,
+                            "Яндекс Диск вернул неожиданный статус загрузки события: ${response.code}",
+                        )
+                    }
+                    throw parseError(response.code, response.body?.string().orEmpty())
+                }
+            }
+        }
+    }
+
+    private suspend fun confirmExistingText(remotePath: String, expectedContent: String) {
+        val actualContent = downloadText(remotePath)
+            ?: throw SyncApiException(
+                503,
+                "Файл события пока не виден на Яндекс Диске. Операция оставлена в очереди.",
+            )
+        if (actualContent != expectedContent) {
+            throw SyncApiException(
+                409,
+                "Конфликт неизменяемого события: по этому пути уже находится другое содержимое.",
+            )
+        }
+    }
+
     suspend fun uploadFile(
         remotePath: String,
         localFile: File,
