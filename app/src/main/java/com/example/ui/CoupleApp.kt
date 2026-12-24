@@ -228,6 +228,7 @@ fun CoupleApp(
                 CoupleReadyScaffold(
                     uiState = state.data,
                     localDataInventory = localDataInventory,
+                    pairMigrationState = pairMigrationState,
                     syncStatus = syncStatus,
                     viewModel = viewModel,
                     sessionStore = sessionStore,
@@ -245,6 +246,7 @@ fun CoupleApp(
 private fun CoupleReadyScaffold(
     uiState: CoupleUiState,
     localDataInventory: CoupleDataInventory?,
+    pairMigrationState: PairMigrationUiState?,
     syncStatus: SyncStatus,
     viewModel: CoupleViewModel,
     sessionStore: YandexSessionStore,
