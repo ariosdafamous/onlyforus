@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -53,6 +55,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import android.content.Intent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -103,6 +106,8 @@ import com.example.ui.AiTextUiState
 import com.example.ui.GigaChatConfigUiState
 import com.example.ui.PairMigrationUiState
 import com.example.ui.theme.ThemeStyle
+
+private val COUPLE_CODE_PATTERN = Regex("^[A-Z0-9]{6,16}$")
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -848,13 +853,26 @@ fun ProfileSwitcherSheet(
             }
 
             if (showPairManagement) {
+                val isPairMigrationRunning = pairMigrationState?.isRunning == true
+                val migrationTargetCode = migrationTargetDraft.trim()
+                val canStartMigration = !isPairMigrationRunning &&
+                    migrationTargetCode.matches(COUPLE_CODE_PATTERN) &&
+                    !migrationTargetCode.equals(coupleId.trim(), ignoreCase = true)
+                val joinCode = inviteCodeDraft.trim()
+                val canJoinPair = !isPairMigrationRunning &&
+                    joinCode.matches(COUPLE_CODE_PATTERN) &&
+                    folderDraft.isNotBlank()
+                val canCreatePair = !isPairMigrationRunning && folderDraft.isNotBlank()
                 AlertDialog(
                     onDismissRequest = { showPairManagement = false },
                     title = { Text("Управление парой") },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Text(
-                                "Текущий код пары: $coupleId. Переключение другого пространства пока заблокировано, чтобы не потерять данные и очередь синхронизации.",
+                                "Текущий код пары: $coupleId. До завершения переноса профиль и активная папка остаются прежними.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -910,28 +928,49 @@ fun ProfileSwitcherSheet(
                                 style = MaterialTheme.typography.titleSmall,
                             )
                             Text(
-                                "Данные текущего пространства ($coupleId) можно перенести в общее пространство. " +
-                                    "Старое пространство остаётся на месте. Реальный перенос пока отключён: " +
-                                    "сначала нужны перенос фото, слияние конфликтов и восстановление после сбоя.",
+                                "Данные текущего пространства ($coupleId) можно перенести в пространство, " +
+                                    "код которого вы укажете. Старое пространство остаётся на месте; профиль и папка " +
+                                    "переключатся только после успешного переноса и отдельного подключения.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             OutlinedTextField(
                                 value = migrationTargetDraft,
-                                onValueChange = { migrationTargetDraft = it.uppercase().filter { char -> char.isLetterOrDigit() }.take(16) },
+                                onValueChange = {
+                                    migrationTargetDraft = it.uppercase()
+                                        .filter { char -> char in 'A'..'Z' || char in '0'..'9' }
+                                        .take(16)
+                                },
                                 label = { Text("Код пространства, куда переносим") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("migration_target_code_input"),
                             )
                             Button(
-                                onClick = { onStartSpaceMigration(coupleId, migrationTargetDraft) },
-                                enabled = false,
-                                modifier = Modifier.fillMaxWidth().testTag("start_space_migration_button"),
-                            ) { Text("Перенести данные (пока недоступно)") }
+                                onClick = { onStartSpaceMigration(coupleId, migrationTargetCode) },
+                                enabled = canStartMigration,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("start_space_migration_button"),
+                            ) {
+                                Text(
+                                    text = "Перенести данные",
+                                    textAlign = TextAlign.Center,
+                                    softWrap = true,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             pairMigrationState?.let { state ->
                                 Text(
-                                    if (state.isRunning) "Перенос выполняется…"
-                                    else "Этап: ${state.stage ?: "—"}. ${state.message}",
+                                    if (state.isRunning) {
+                                        "Перенос выполняется…"
+                                    } else if (state.stage != null) {
+                                        "Этап: ${state.stage}. ${state.message}"
+                                    } else {
+                                        state.message
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                 )
                                 state.journal?.let { journal ->
@@ -944,14 +983,18 @@ fun ProfileSwitcherSheet(
                                 }
                             }
                             Text(
-                                "Создание новой пары и присоединение к другой паре заблокированы: " +
-                                    "текущее пространство не удаляется и не переключается.",
+                                "Присоединиться к другой паре или создать новую пару можно только после завершённого переноса. " +
+                                    "Текущее пространство не удаляется и остаётся на месте.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             OutlinedTextField(
                                 value = inviteCodeDraft,
-                                onValueChange = { inviteCodeDraft = it.uppercase().filter { char -> char.isLetterOrDigit() }.take(16) },
+                                onValueChange = {
+                                    inviteCodeDraft = it.uppercase()
+                                        .filter { char -> char in 'A'..'Z' || char in '0'..'9' }
+                                        .take(16)
+                                },
                                 label = { Text("Код пары, к которой подключиться") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("pair_invite_code_input"),
@@ -963,28 +1006,49 @@ fun ProfileSwitcherSheet(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("pair_folder_path_input"),
                             )
-                        }
-                    },
-                    confirmButton = {
-                        Column(horizontalAlignment = Alignment.End) {
-                            TextButton(
+                            Button(
                                 onClick = {
                                     showPairManagement = false
-                                    onJoinPair(inviteCodeDraft, activePartner, folderDraft)
+                                    onJoinPair(joinCode, activePartner, folderDraft)
                                 },
-                                enabled = false,
-                                modifier = Modifier.testTag("join_pair_button"),
-                            ) { Text("Присоединиться") }
-                            TextButton(
+                                enabled = canJoinPair,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("join_pair_button"),
+                            ) {
+                                Text(
+                                    text = "Присоединиться",
+                                    textAlign = TextAlign.Center,
+                                    softWrap = true,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            OutlinedButton(
                                 onClick = {
                                     showPairManagement = false
                                     onCreatePair(activePartner, folderDraft)
                                 },
-                                enabled = false,
-                                modifier = Modifier.testTag("create_pair_button"),
-                            ) { Text("Создать новую пару") }
+                                enabled = canCreatePair,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("create_pair_button"),
+                            ) {
+                                Text(
+                                    text = "Создать новую пару",
+                                    textAlign = TextAlign.Center,
+                                    softWrap = true,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     },
+                    confirmButton = {},
                     dismissButton = {
                         TextButton(onClick = { showPairManagement = false }) { Text("Отмена") }
                     },

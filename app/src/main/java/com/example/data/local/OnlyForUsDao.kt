@@ -30,6 +30,13 @@ interface OnlyForUsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCoupleSpace(entity: CoupleSpaceEntity)
 
+    @Query(
+        "SELECT * FROM couple_spaces " +
+            "WHERE pairMigrationSourceId = :sourceId AND pairMigrationState = 'COMPLETED' " +
+            "ORDER BY pairMigrationCompletedAt DESC LIMIT 1",
+    )
+    suspend fun findCompletedMigrationTarget(sourceId: String): CoupleSpaceEntity?
+
     @Query("UPDATE couple_spaces SET homePhotoLocalPath = :localPath WHERE id = :coupleId")
     suspend fun updateHomePhotoLocalPath(coupleId: String, localPath: String?)
 

@@ -470,6 +470,25 @@ class CoupleViewModel(
 
     fun startSpaceMigration(sourceCoupleId: String, targetCoupleId: String) {
         if (_pairMigrationState.value?.isRunning == true) return
+        val sourceId = sourceCoupleId.trim()
+        val targetId = targetCoupleId.trim().uppercase()
+        val validationError = when {
+            !targetId.matches(COUPLE_CODE_REGEX) ->
+                "Код должен состоять из 6–16 латинских букв и цифр"
+            targetId.equals(sourceId, ignoreCase = true) ->
+                "Исходное и целевое пространство совпадают"
+            else -> null
+        }
+        if (validationError != null) {
+            _pairMigrationState.value = PairMigrationUiState(
+                isRunning = false,
+                stage = null,
+                message = validationError,
+                journal = null,
+            )
+            _toastEvents.tryEmit(validationError)
+            return
+        }
         _pairMigrationState.value = PairMigrationUiState(
             isRunning = true,
             stage = null,
@@ -477,7 +496,7 @@ class CoupleViewModel(
             journal = null,
         )
         viewModelScope.launch {
-            runCatching { repository.migrateCoupleSpace(sourceCoupleId, targetCoupleId) }
+            runCatching { repository.migrateCoupleSpace(sourceId, targetId) }
                 .onSuccess { result ->
                     _pairMigrationState.value = PairMigrationUiState(
                         isRunning = false,
@@ -945,5 +964,6 @@ class CoupleViewModel(
         const val TAG = "CoupleVM"
         const val STOP_TIMEOUT_MILLIS = 5_000L
         private const val SYNC_DEBOUNCE_MILLIS = 650L
+        val COUPLE_CODE_REGEX = Regex("^[A-Z0-9]{6,16}$")
     }
 }
