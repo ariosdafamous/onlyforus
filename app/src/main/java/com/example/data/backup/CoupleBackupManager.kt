@@ -7,6 +7,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.local.OnlyForUsDatabase
+import com.example.data.migration.PairMigrationState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -50,7 +51,7 @@ class CoupleBackupManager(
         cause: Throwable,
     ) : IllegalStateException(message, cause)
 
-    private val tableNames = listOf(
+    private val legacyTableNames = listOf(
         "user_profiles",
         "couple_spaces",
         "love_notes",
@@ -62,6 +63,8 @@ class CoupleBackupManager(
         "pending_sync_ops",
         "processed_events",
     )
+    // Журнал переноса пары появился в Room v8; в архивах старых версий его нет.
+    private val tableNames = legacyTableNames + "pair_migration_journal"
 
     suspend fun exportTo(uri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
         try {
@@ -229,18 +232,25 @@ class CoupleBackupManager(
             val backupSchemaVersion = backupManifest.optInt("schemaVersion", -1)
             require(
                 backupSchemaVersion == db.version ||
-                    (backupSchemaVersion in 4..6 && db.version == 7),
+                    (backupSchemaVersion in 4..7 && db.version == 8),
             ) {
                 "Резервная копия создана для другой версии базы данных. Обновите приложение или используйте совместимую копию."
             }
-            require(tableNames.all { tables.has(it) } && tables.length() == tableNames.size) {
+            val legacyBackup = backupSchemaVersion < db.version
+            if (legacyBackup) {
+                // Архив старой версии не содержит журнал переноса пары.
+                tables.remove("pair_migration_journal")
+            }
+            val requiredTables = if (legacyBackup) legacyTableNames else tableNames
+            require(requiredTables.all { tables.has(it) } && tables.length() == requiredTables.size) {
                 "В резервной копии отсутствуют обязательные таблицы"
             }
 
-            if (backupSchemaVersion in 4..6 && db.version == 7) {
-                migrateBackupSchemaTo7(
+            if (legacyBackup) {
+                migrateBackupSchemaTo8(
                     tables,
                     getTableColumns(db, "couple_spaces"),
+                    getTableColumns(db, "pair_migration_journal"),
                     backupSchemaVersion,
                 )
             }
@@ -447,13 +457,18 @@ class CoupleBackupManager(
     }
 
     /**
-     * Bring portable backups from Room v4-v6 to the current v7 table shape.
+     * Brings portable backups from Room v4-v7 to the current v8 table shape.
      * v4/v5 lack homePhotoRevision + homePhotoAuthorUid; v4-v6 lack hug counters.
      * Legacy aggregate hugCount remains intact and becomes the unattributed baseline.
+     *
+     * An old backup cannot prove that a pair-space migration never ran on the device,
+     * so every restored space is marked UNKNOWN: automatic migration is blocked and
+     * legacy hugs can never be added twice.
      */
-    private fun migrateBackupSchemaTo7(
+    private fun migrateBackupSchemaTo8(
         tables: JSONObject,
         currentCoupleColumns: List<String>,
+        currentJournalColumns: List<String>,
         backupSchemaVersion: Int,
     ) {
         val coupleSpace = tables.getJSONObject("couple_spaces")
@@ -464,13 +479,21 @@ class CoupleBackupManager(
                 add("homePhotoRevision")
                 add("homePhotoAuthorUid")
             }
-            add("hugCountersJson")
-            add("legacyHugCount")
+            if (backupSchemaVersion <= 6) {
+                add("hugCountersJson")
+                add("legacyHugCount")
+            }
+            add("pairMigrationSourceId")
+            add("pairMigrationSourceChecksum")
+            add("pairMigrationCompletedAt")
+            add("pairMigrationState")
+            add("pairMigrationTargetInstanceId")
         }
         require(
             "hugCount" in originalNames &&
                 addedNames.none { it in originalNames } &&
-                (backupSchemaVersion > 5 || ("ownerUid" in originalNames && "homePhotoRemoteName" in originalNames)),
+                (backupSchemaVersion > 5 || ("ownerUid" in originalNames && "homePhotoRemoteName" in originalNames)) &&
+                (backupSchemaVersion < 7 || ("hugCountersJson" in originalNames && "legacyHugCount" in originalNames)),
         ) {
             "Структура резервной копии версии $backupSchemaVersion не распознана."
         }
@@ -490,8 +513,15 @@ class CoupleBackupManager(
                 migratedRow.put(0L)
                 migratedRow.put(oldRow.getString(ownerUidIndex))
             }
-            migratedRow.put("{}")
-            migratedRow.put(oldRow.getLong(hugCountIndex).coerceAtLeast(0L))
+            if (backupSchemaVersion <= 6) {
+                migratedRow.put("{}")
+                migratedRow.put(oldRow.getLong(hugCountIndex).coerceAtLeast(0L))
+            }
+            migratedRow.put(JSONObject.NULL)
+            migratedRow.put(JSONObject.NULL)
+            migratedRow.put(0L)
+            migratedRow.put(PairMigrationState.UNKNOWN)
+            migratedRow.put(UUID.randomUUID().toString())
             migratedRows.put(migratedRow)
         }
 
@@ -510,6 +540,13 @@ class CoupleBackupManager(
             orderedRows.put(orderedRow)
         }
         coupleSpace.put("rows", orderedRows)
+
+        tables.put(
+            "pair_migration_journal",
+            JSONObject()
+                .put("columns", JSONArray(currentJournalColumns))
+                .put("rows", JSONArray()),
+        )
     }
 
     private fun getTableColumns(db: SupportSQLiteDatabase, table: String): List<String> =

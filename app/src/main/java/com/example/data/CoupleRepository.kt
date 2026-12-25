@@ -258,6 +258,7 @@ class CoupleRepository(
                 revision = 1L,
                 createdAt = now,
                 updatedAt = now,
+                pairMigrationTargetInstanceId = UUID.randomUUID().toString(),
             )
             val remoteInitialization = syncEngine.initializeCoupleSpace(normalizedFolder, coupleEntity)
             if (remoteInitialization.isFailure) {
@@ -389,6 +390,7 @@ class CoupleRepository(
                 revision = 1L,
                 createdAt = now,
                 updatedAt = now,
+                pairMigrationTargetInstanceId = UUID.randomUUID().toString(),
             )).copy(
                 memberUidsCsv = members,
                 updatedAt = now,
@@ -604,7 +606,7 @@ class CoupleRepository(
             val counters = HugCounterState.increment(current.hugCountersJson, sender, deviceId)
             val updated = current.copy(
                 hugCountersJson = counters,
-                hugCount = current.legacyHugCount + HugCounterState.total(counters),
+                hugCount = Math.addExact(current.legacyHugCount, HugCounterState.total(counters)),
                 lastHugBy = sender.name,
                 lastHugAt = now,
                 revision = current.revision + 1L,

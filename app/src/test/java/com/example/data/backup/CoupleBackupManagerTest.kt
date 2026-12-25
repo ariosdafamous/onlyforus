@@ -9,6 +9,7 @@ import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
 import com.example.data.local.UserProfileEntity
+import com.example.data.migration.PairMigrationState
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -375,6 +376,132 @@ class CoupleBackupManagerTest {
         }
     }
 
+    @Test
+    fun version7BackupRestoresIntoVersion8AsUnknownMigrationState() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(
+            context,
+            OnlyForUsDatabase::class.java,
+        ).allowMainThreadQueries().build()
+
+        try {
+            val dao = database.dao()
+            dao.upsertCoupleSpace(
+                CoupleSpaceEntity(
+                    id = "v7-backup-couple",
+                    ownerUid = "v7-owner",
+                    memberUidsCsv = "v7-owner,v7-partner",
+                    startDateEpochDay = null,
+                    startDateUpdatedAt = 0L,
+                    lyovaMood = null,
+                    lyovaStatus = "",
+                    lyovaMoodUpdatedAt = 0L,
+                    ulyashaMood = null,
+                    ulyashaStatus = "",
+                    ulyashaMoodUpdatedAt = 0L,
+                    hugCount = 12L,
+                    lastHugBy = null,
+                    lastHugAt = 0L,
+                    revision = 1L,
+                    createdAt = 1L,
+                    updatedAt = 1L,
+                ),
+            )
+            val manager = CoupleBackupManager(context, database, ::portableRename)
+            val currentArchive = File(context.cacheDir, "backup-v8-source.zip")
+            val legacyArchive = File(context.cacheDir, "backup-v7-legacy.zip")
+            assertTrue(manager.exportTo(Uri.fromFile(currentArchive)).isSuccess)
+            rewriteBackupAsSchema7(currentArchive, legacyArchive)
+
+            database.openHelper.writableDatabase.execSQL("DELETE FROM couple_spaces")
+            val restored = manager.restoreFrom(Uri.fromFile(legacyArchive))
+
+            assertTrue("v7 restore failed: ${restored.exceptionOrNull()?.message}", restored.isSuccess)
+            val couple = dao.getCoupleSpace("v7-backup-couple")!!
+            assertEquals(12L, couple.legacyHugCount)
+            assertEquals("{}", couple.hugCountersJson)
+            assertEquals(12L, couple.hugCount)
+            // Старый архив не доказывает, что перенос не выполнялся.
+            assertEquals(PairMigrationState.UNKNOWN, couple.pairMigrationState)
+            assertTrue(couple.pairMigrationTargetInstanceId?.isNotBlank() == true)
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun version8BackupPreservesPairMigrationMarkerAndJournal() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(
+            context,
+            OnlyForUsDatabase::class.java,
+        ).allowMainThreadQueries().build()
+
+        try {
+            val dao = database.dao()
+            dao.upsertCoupleSpace(
+                CoupleSpaceEntity(
+                    id = "marker-couple",
+                    ownerUid = "marker-owner",
+                    memberUidsCsv = "marker-owner,marker-partner",
+                    startDateEpochDay = null,
+                    startDateUpdatedAt = 0L,
+                    lyovaMood = null,
+                    lyovaStatus = "",
+                    lyovaMoodUpdatedAt = 0L,
+                    ulyashaMood = null,
+                    ulyashaStatus = "",
+                    ulyashaMoodUpdatedAt = 0L,
+                    hugCount = 9L,
+                    lastHugBy = null,
+                    lastHugAt = 0L,
+                    revision = 1L,
+                    createdAt = 1L,
+                    updatedAt = 1L,
+                    pairMigrationSourceId = "old-space",
+                    pairMigrationSourceChecksum = "checksum-1",
+                    pairMigrationCompletedAt = 99L,
+                    pairMigrationState = PairMigrationState.MERGE_COMMITTED,
+                    pairMigrationTargetInstanceId = "instance-1",
+                ),
+            )
+            database.openHelper.writableDatabase.execSQL(
+                "INSERT INTO `pair_migration_journal` (" +
+                    "`migrationId`, `sourceCoupleId`, `targetCoupleId`, `stage`, `status`, `sourceChecksum`, " +
+                    "`notesMerged`, `ideasMerged`, `datesMerged`, `memoriesMerged`, `wishlistMerged`, `gamesMerged`, " +
+                    "`conflicts`, `remappedIds`, `outboxRewired`, `mediaPending`, `lastError`, `createdAt`, `updatedAt`) " +
+                    "VALUES ('mig-old-space-marker-couple', 'old-space', 'marker-couple', 'RECORDS_MERGED', " +
+                    "'IN_PROGRESS', 'checksum-1', 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, NULL, 10, 20)",
+            )
+            val manager = CoupleBackupManager(context, database, ::portableRename)
+            val archive = File(context.cacheDir, "backup-v8-marker.zip")
+            assertTrue(manager.exportTo(Uri.fromFile(archive)).isSuccess)
+
+            database.openHelper.writableDatabase.execSQL("DELETE FROM couple_spaces")
+            database.openHelper.writableDatabase.execSQL("DELETE FROM pair_migration_journal")
+            val restored = manager.restoreFrom(Uri.fromFile(archive))
+
+            assertTrue("v8 restore failed: ${restored.exceptionOrNull()?.message}", restored.isSuccess)
+            val couple = dao.getCoupleSpace("marker-couple")!!
+            assertEquals("old-space", couple.pairMigrationSourceId)
+            assertEquals("checksum-1", couple.pairMigrationSourceChecksum)
+            assertEquals(99L, couple.pairMigrationCompletedAt)
+            assertEquals(PairMigrationState.MERGE_COMMITTED, couple.pairMigrationState)
+            assertEquals("instance-1", couple.pairMigrationTargetInstanceId)
+            database.openHelper.readableDatabase
+                .query(
+                    "SELECT `status` FROM `pair_migration_journal` WHERE `migrationId` = ?",
+                    arrayOf("mig-old-space-marker-couple"),
+                )
+                .use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals("IN_PROGRESS", cursor.getString(0))
+                }
+        } finally {
+            database.close()
+        }
+    }
+
     private data class RestoreFixture(
         val archive: File,
         val memoryId: String,
@@ -501,18 +628,72 @@ class CoupleBackupManagerTest {
         val coupleSpace = data.getJSONObject("tables").getJSONObject("couple_spaces")
         val columns = coupleSpace.getJSONArray("columns")
         val removeIndices = listOf(
-            (0 until columns.length()).first { columns.getString(it) == "hugCountersJson" },
-            (0 until columns.length()).first { columns.getString(it) == "legacyHugCount" },
-        ).sortedDescending()
+            "hugCountersJson",
+            "legacyHugCount",
+            "pairMigrationSourceId",
+            "pairMigrationSourceChecksum",
+            "pairMigrationCompletedAt",
+            "pairMigrationState",
+            "pairMigrationTargetInstanceId",
+        ).map { name ->
+            (0 until columns.length()).first { columns.getString(it) == name }
+        }.sortedDescending()
         val rows = coupleSpace.getJSONArray("rows")
         for (rowIndex in 0 until rows.length()) {
             val row = rows.getJSONArray(rowIndex)
             removeIndices.forEach { columnIndex -> row.remove(columnIndex) }
         }
         removeIndices.forEach { columnIndex -> columns.remove(columnIndex) }
+        data.getJSONObject("tables").remove("pair_migration_journal")
 
         val updatedData = data.toString().toByteArray(Charsets.UTF_8)
         manifest.put("schemaVersion", 6)
+        manifest.put("dataSha256", sha256(updatedData))
+        entries["data.json"] = updatedData
+        entries["manifest.json"] = manifest.toString().toByteArray(Charsets.UTF_8)
+
+        ZipOutputStream(destination.outputStream()).use { zip ->
+            entries.forEach { (name, bytes) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun rewriteBackupAsSchema7(source: File, destination: File) {
+        val entries = linkedMapOf<String, ByteArray>()
+        ZipInputStream(source.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entries[entry.name] = zip.readBytes()
+                zip.closeEntry()
+            }
+        }
+
+        val manifest = JSONObject((entries["manifest.json"] ?: error("backup lacks manifest")).toString(Charsets.UTF_8))
+        val data = JSONObject((entries["data.json"] ?: error("backup lacks data")).toString(Charsets.UTF_8))
+        val coupleSpace = data.getJSONObject("tables").getJSONObject("couple_spaces")
+        val columns = coupleSpace.getJSONArray("columns")
+        val removeIndices = listOf(
+            "pairMigrationSourceId",
+            "pairMigrationSourceChecksum",
+            "pairMigrationCompletedAt",
+            "pairMigrationState",
+            "pairMigrationTargetInstanceId",
+        ).map { name ->
+            (0 until columns.length()).first { columns.getString(it) == name }
+        }.sortedDescending()
+        val rows = coupleSpace.getJSONArray("rows")
+        for (rowIndex in 0 until rows.length()) {
+            val row = rows.getJSONArray(rowIndex)
+            removeIndices.forEach { columnIndex -> row.remove(columnIndex) }
+        }
+        removeIndices.forEach { columnIndex -> columns.remove(columnIndex) }
+        data.getJSONObject("tables").remove("pair_migration_journal")
+
+        val updatedData = data.toString().toByteArray(Charsets.UTF_8)
+        manifest.put("schemaVersion", 7)
         manifest.put("dataSha256", sha256(updatedData))
         entries["data.json"] = updatedData
         entries["manifest.json"] = manifest.toString().toByteArray(Charsets.UTF_8)
@@ -545,6 +726,11 @@ class CoupleBackupManagerTest {
             "homePhotoAuthorUid",
             "hugCountersJson",
             "legacyHugCount",
+            "pairMigrationSourceId",
+            "pairMigrationSourceChecksum",
+            "pairMigrationCompletedAt",
+            "pairMigrationState",
+            "pairMigrationTargetInstanceId",
         ).map { name ->
             (0 until columns.length()).first { columns.getString(it) == name }
         }.sortedDescending()
@@ -554,6 +740,7 @@ class CoupleBackupManagerTest {
             removeIndices.forEach { columnIndex -> row.remove(columnIndex) }
         }
         removeIndices.forEach { columnIndex -> columns.remove(columnIndex) }
+        data.getJSONObject("tables").remove("pair_migration_journal")
 
         val updatedData = data.toString().toByteArray(Charsets.UTF_8)
         manifest.put("schemaVersion", 4)

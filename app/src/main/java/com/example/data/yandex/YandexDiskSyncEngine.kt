@@ -17,6 +17,7 @@ import com.example.data.local.ProcessedEventEntity
 import com.example.data.local.SpecialDateEntity
 import com.example.data.local.WishlistItemEntity
 import com.example.data.logAppError
+import com.example.data.migration.PairMigrationState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -171,7 +172,15 @@ class YandexDiskSyncEngine(
                         legacyHugEventIds += opId
                     }
                     if (opId != null && dao.isEventProcessed(opId)) continue
-                    applyChangeEvent(coupleId, raw)
+                    try {
+                        applyChangeEvent(coupleId, raw)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // A malformed counter payload or overflow in one event must not block
+                        // the remaining events. The event stays unprocessed and is retried later.
+                        logAppError(TAG, OperationType.SYNC, "applyChangeEvent:${opId ?: "unknown"}", e)
+                    }
                 }
 
                 // The append-only journal is the deduplicated source for legacy hugs.
@@ -183,7 +192,7 @@ class YandexDiskSyncEngine(
                         legacyHugEventIds.size.toLong(),
                     )
                     val reconciledHugCount =
-                        reconciledLegacyHugs + HugCounterState.total(localCouple.hugCountersJson)
+                        Math.addExact(reconciledLegacyHugs, HugCounterState.total(localCouple.hugCountersJson))
                     if (
                         reconciledLegacyHugs != localCouple.legacyHugCount ||
                         reconciledHugCount != localCouple.hugCount
@@ -499,7 +508,7 @@ class YandexDiskSyncEngine(
             ulyashaMoodUpdatedAt = if (useRemoteUlyasha) remoteUlyashaUpdated else local.ulyashaMoodUpdatedAt,
             hugCountersJson = mergedHugCounters,
             legacyHugCount = mergedLegacyHugs,
-            hugCount = mergedLegacyHugs + HugCounterState.total(mergedHugCounters),
+            hugCount = Math.addExact(mergedLegacyHugs, HugCounterState.total(mergedHugCounters)),
             lastHugBy = if (json.optLong("lastHugAt", 0L) >= (local?.lastHugAt ?: 0L)) {
                 json.optString("lastHugBy").ifBlank { local?.lastHugBy }
             } else {
@@ -529,6 +538,12 @@ class YandexDiskSyncEngine(
             revision = maxOf(local?.revision ?: 0L, json.optLong("revision", 0L)),
             createdAt = minPositive(local?.createdAt ?: 0L, json.optLong("createdAt", 0L)),
             updatedAt = maxOf(local?.updatedAt ?: 0L, json.optLong("updatedAt", 0L)),
+            // Migration markers are device-local and must survive remote snapshot merges.
+            pairMigrationSourceId = local?.pairMigrationSourceId,
+            pairMigrationSourceChecksum = local?.pairMigrationSourceChecksum,
+            pairMigrationCompletedAt = local?.pairMigrationCompletedAt ?: 0L,
+            pairMigrationState = local?.pairMigrationState ?: PairMigrationState.NEW,
+            pairMigrationTargetInstanceId = local?.pairMigrationTargetInstanceId,
         )
         dao.upsertCoupleSpace(merged)
     }
@@ -588,7 +603,7 @@ class YandexDiskSyncEngine(
             local.copy(
                 hugCountersJson = mergedCounters,
                 legacyHugCount = legacyCount,
-                hugCount = legacyCount + HugCounterState.total(mergedCounters),
+                hugCount = Math.addExact(legacyCount, HugCounterState.total(mergedCounters)),
                 lastHugBy = if (sentAt >= local.lastHugAt) sender else local.lastHugBy,
                 lastHugAt = maxOf(local.lastHugAt, sentAt),
                 updatedAt = maxOf(local.updatedAt, sentAt),

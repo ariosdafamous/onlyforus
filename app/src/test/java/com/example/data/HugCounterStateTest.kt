@@ -1,6 +1,8 @@
 package com.example.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -79,5 +81,51 @@ class HugCounterStateTest {
         assertEquals(1L, HugCounterState.count(merged, Partner.LYOVA))
         assertEquals(1L, HugCounterState.count(merged, Partner.ULYASHA))
         assertEquals(2L, HugCounterState.total(merged))
+    }
+
+    @Test
+    fun malformedCounterJsonIsRejectedInsteadOfBeingSilentlyReset() {
+        assertThrows(IllegalArgumentException::class.java) { HugCounterState.total("{broken") }
+        assertThrows(IllegalArgumentException::class.java) {
+            HugCounterState.increment("not-json", Partner.LYOVA, "device")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HugCounterState.merge("{}", "[1,2,3]")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HugCounterState.mergeFromSeparateSpace("{}", """{"LYOVA:x":""", "old-space")
+        }
+        assertEquals(0L, HugCounterState.total(""))
+        assertEquals(0L, HugCounterState.total("{}"))
+    }
+
+    @Test
+    fun negativeAndNonNumericCounterValuesAreCoercedToZeroAndUnknownKeysIgnored() {
+        val raw = """{"LYOVA:negative":-5,"LYOVA:text":"abc","ULYASHA:valid":"3","OTHER:ignored":10}"""
+        assertEquals(0L, HugCounterState.count(raw, Partner.LYOVA))
+        assertEquals(3L, HugCounterState.count(raw, Partner.ULYASHA))
+        assertEquals(3L, HugCounterState.total(raw))
+
+        val merged = HugCounterState.merge("{}", raw)
+        assertFalse(merged.contains("OTHER:ignored"))
+        assertEquals(0L, HugCounterState.count(merged, Partner.LYOVA))
+        assertEquals(3L, HugCounterState.count(merged, Partner.ULYASHA))
+        assertEquals(3L, HugCounterState.total(merged))
+    }
+
+    @Test
+    fun incrementAtLongMaxValueFailsInsteadOfOverflowing() {
+        val raw = """{"LYOVA:device":${Long.MAX_VALUE}}"""
+        assertThrows(ArithmeticException::class.java) {
+            HugCounterState.increment(raw, Partner.LYOVA, "device")
+        }
+    }
+
+    @Test
+    fun sumsFailOnLongOverflow() {
+        val twoDevices = """{"LYOVA:a":${Long.MAX_VALUE},"LYOVA:b":1}"""
+        assertThrows(ArithmeticException::class.java) { HugCounterState.count(twoDevices, Partner.LYOVA) }
+        val twoPartners = """{"LYOVA:a":${Long.MAX_VALUE},"ULYASHA:b":1}"""
+        assertThrows(ArithmeticException::class.java) { HugCounterState.total(twoPartners) }
     }
 }

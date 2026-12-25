@@ -8,11 +8,15 @@ import com.example.data.HugCounterState
 import com.example.data.local.OnlyForUsDao
 import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.util.UUID
 
 private const val STAGE_PREPARED = "PREPARED"
 private const val STAGE_RECORDS_MERGED = "RECORDS_MERGED"
@@ -80,50 +84,93 @@ private class MergeStats {
  * overwrite the source row and destroy the source space. Retrying is idempotent: the same
  * deterministic IDs are reused and already existing destination rows are skipped.
  *
- * The journal is stored in a dedicated SQLite table and advanced after every stage, so an
- * interrupted run resumes from the last committed stage.
+ * The persistent marker lives in `couple_spaces` (Room v8): the source id, the source
+ * checksum, the merge timestamp, the target instance id and the migration state are written
+ * in the same transaction as `mergeRecords()` + `mergeHugCounters()`. A rerun that lost the
+ * journal therefore still sees the marker and never adds legacy hugs a second time.
+ *
+ * Concurrency: [migrationMutex] is shared by every instance in this process. Cross-process
+ * safety relies on the marker check inside `database.withTransaction` plus SQLite write
+ * serialization; this is covered by tests but not claimed as a proof about Room internals.
  */
 class PairSpaceMigrator(
     private val database: OnlyForUsDatabase,
     private val dao: OnlyForUsDao,
     private val nowMs: () -> Long = System::currentTimeMillis,
+    private val newInstanceId: () -> String = { UUID.randomUUID().toString() },
 ) {
 
     suspend fun migrate(sourceCoupleId: String, targetCoupleId: String): PairMigrationResult =
         withContext(Dispatchers.IO) {
-            val sourceId = sourceCoupleId.trim()
-            val targetId = targetCoupleId.trim()
-            if (sourceId.isBlank() || targetId.isBlank()) {
-                return@withContext PairMigrationResult(false, STAGE_PREPARED, "Не указан код пространства", null)
+            migrationMutex.withLock {
+                migrateLocked(sourceCoupleId, targetCoupleId)
             }
-            if (sourceId == targetId) {
-                return@withContext PairMigrationResult(false, STAGE_PREPARED, "Исходное и целевое пространство совпадают", null)
-            }
-            val sourceSpace = dao.getCoupleSpace(sourceId)
-            if (sourceSpace == null) {
-                return@withContext PairMigrationResult(false, STAGE_PREPARED, "Исходное пространство не найдено", null)
-            }
-            val targetSpace = dao.getCoupleSpace(targetId)
-            if (targetSpace == null) {
-                return@withContext PairMigrationResult(false, STAGE_PREPARED, "Целевое пространство не найдено", null)
-            }
+        }
 
-            val now = nowMs()
-            val sqlite = database.openHelper.writableDatabase
-            ensureJournalTable(sqlite)
-            val migrationId = "mig-$sourceId-$targetId"
-            val existing = readJournal(sqlite, migrationId)
-            if (existing?.status == STATUS_COMPLETED) {
-                return@withContext PairMigrationResult(true, existing.stage, "Перенос уже завершён", existing)
-            }
+    private suspend fun migrateLocked(sourceCoupleId: String, targetCoupleId: String): PairMigrationResult {
+        val sourceId = sourceCoupleId.trim()
+        val targetId = targetCoupleId.trim()
+        if (sourceId.isBlank() || targetId.isBlank()) {
+            return PairMigrationResult(false, STAGE_PREPARED, "Не указан код пространства", null)
+        }
+        if (sourceId == targetId) {
+            return PairMigrationResult(false, STAGE_PREPARED, "Исходное и целевое пространство совпадают", null)
+        }
+        dao.getCoupleSpace(sourceId)
+            ?: return PairMigrationResult(false, STAGE_PREPARED, "Исходное пространство не найдено", null)
+        val targetSpace = dao.getCoupleSpace(targetId)
+            ?: return PairMigrationResult(false, STAGE_PREPARED, "Целевое пространство не найдено", null)
 
-            var journal = existing ?: MigrationJournal(
+        val now = nowMs()
+        val sqlite = database.openHelper.writableDatabase
+        ensureJournalTable(sqlite)
+        val migrationId = "mig-$sourceId-$targetId"
+        val existingJournal = readJournal(sqlite, migrationId)
+        if (existingJournal?.status == STATUS_COMPLETED) {
+            // Журнал мог завершиться до записи состояния цели: догоняем состояние,
+            // не повторяя merge (идемпотентное восстановление после сбоя между записями).
+            markTargetCompleted(targetId)
+            return PairMigrationResult(true, existingJournal.stage, "Перенос уже завершён", existingJournal)
+        }
+
+        val targetState = PairMigrationState.normalize(targetSpace.pairMigrationState)
+        if (targetState == PairMigrationState.UNKNOWN) {
+            return PairMigrationResult(
+                false,
+                existingJournal?.stage ?: STAGE_PREPARED,
+                UNKNOWN_STATE_MESSAGE,
+                existingJournal,
+            )
+        }
+        val checksum = sourceChecksum(sourceId)
+
+        if (targetState == PairMigrationState.MERGE_COMMITTED || targetState == PairMigrationState.COMPLETED) {
+            if (targetSpace.pairMigrationSourceId != sourceId) {
+                return PairMigrationResult(
+                    false,
+                    existingJournal?.stage ?: STAGE_PREPARED,
+                    FOREIGN_TARGET_MESSAGE,
+                    existingJournal,
+                )
+            }
+            if (targetSpace.pairMigrationSourceChecksum != checksum) {
+                markTargetUnknown(targetId)
+                return PairMigrationResult(
+                    false,
+                    existingJournal?.stage ?: STAGE_PREPARED,
+                    SOURCE_CHANGED_MESSAGE,
+                    existingJournal,
+                )
+            }
+        }
+        if (targetState == PairMigrationState.COMPLETED) {
+            val journal = existingJournal ?: MigrationJournal(
                 migrationId = migrationId,
                 sourceCoupleId = sourceId,
                 targetCoupleId = targetId,
-                stage = STAGE_PREPARED,
-                status = STATUS_IN_PROGRESS,
-                sourceChecksum = sourceChecksum(sourceId),
+                stage = STAGE_COMMITTED,
+                status = STATUS_COMPLETED,
+                sourceChecksum = checksum,
                 notesMerged = 0,
                 ideasMerged = 0,
                 datesMerged = 0,
@@ -137,17 +184,94 @@ class PairSpaceMigrator(
                 lastError = null,
                 createdAt = now,
                 updatedAt = now,
-            )
-            writeJournal(sqlite, journal)
+            ).also { writeJournal(sqlite, it) }
+            return PairMigrationResult(true, STAGE_COMMITTED, "Перенос уже завершён", journal)
+        }
 
-            if (stageIndex(journal.stage) < stageIndex(STAGE_RECORDS_MERGED)) {
-                val stats = MergeStats()
+        // A journal that already passed the records stage without a v8 marker comes from a
+        // pre-marker build: we cannot prove that legacy hugs were not already added.
+        if (targetState == PairMigrationState.NEW && existingJournal != null &&
+            stageIndex(existingJournal.stage) >= stageIndex(STAGE_RECORDS_MERGED)
+        ) {
+            markTargetUnknown(targetId)
+            return PairMigrationResult(false, existingJournal.stage, UNKNOWN_STATE_MESSAGE, existingJournal)
+        }
+
+        var journal = existingJournal ?: MigrationJournal(
+            migrationId = migrationId,
+            sourceCoupleId = sourceId,
+            targetCoupleId = targetId,
+            stage = STAGE_PREPARED,
+            status = STATUS_IN_PROGRESS,
+            sourceChecksum = checksum,
+            notesMerged = 0,
+            ideasMerged = 0,
+            datesMerged = 0,
+            memoriesMerged = 0,
+            wishlistMerged = 0,
+            gamesMerged = 0,
+            conflicts = 0,
+            remappedIds = 0,
+            outboxRewired = 0,
+            mediaPending = 0,
+            lastError = null,
+            createdAt = now,
+            updatedAt = now,
+        )
+        if (existingJournal == null) {
+            writeJournal(sqlite, journal)
+        }
+
+        if (targetState == PairMigrationState.NEW) {
+            val stats = MergeStats()
+            var blockedMessage: String? = null
+            var mergedByThisRun = false
+            try {
                 database.withTransaction {
+                    val current = dao.getCoupleSpace(targetId)
+                    if (current == null) {
+                        blockedMessage = "Целевое пространство не найдено"
+                        return@withTransaction
+                    }
+                    val currentState = PairMigrationState.normalize(current.pairMigrationState)
+                    if (currentState == PairMigrationState.UNKNOWN) {
+                        blockedMessage = UNKNOWN_STATE_MESSAGE
+                        return@withTransaction
+                    }
+                    if (currentState == PairMigrationState.MERGE_COMMITTED ||
+                        currentState == PairMigrationState.COMPLETED
+                    ) {
+                        // Another run committed the merge after our pre-check.
+                        if (current.pairMigrationSourceId != sourceId ||
+                            current.pairMigrationSourceChecksum != checksum
+                        ) {
+                            blockedMessage = FOREIGN_TARGET_MESSAGE
+                        }
+                        return@withTransaction
+                    }
+                    if (current.pairMigrationSourceId != null && current.pairMigrationSourceId != sourceId) {
+                        blockedMessage = FOREIGN_TARGET_MESSAGE
+                        return@withTransaction
+                    }
                     mergeRecords(sourceId, targetId, stats)
                     mergeHugCounters(targetId, sourceId, now)
+                    val afterMerge = dao.getCoupleSpace(targetId) ?: return@withTransaction
+                    val instanceId = afterMerge.pairMigrationTargetInstanceId
+                        ?.takeIf { it.isNotBlank() }
+                        ?: newInstanceId()
+                    dao.upsertCoupleSpace(
+                        afterMerge.copy(
+                            pairMigrationSourceId = sourceId,
+                            pairMigrationSourceChecksum = checksum,
+                            pairMigrationCompletedAt = nowMs(),
+                            pairMigrationState = PairMigrationState.MERGE_COMMITTED,
+                            pairMigrationTargetInstanceId = instanceId,
+                        ),
+                    )
                     journal = journal.copy(
                         stage = STAGE_RECORDS_MERGED,
                         status = STATUS_IN_PROGRESS,
+                        sourceChecksum = checksum,
                         notesMerged = stats.notes,
                         ideasMerged = stats.ideas,
                         datesMerged = stats.dates,
@@ -160,45 +284,101 @@ class PairSpaceMigrator(
                         updatedAt = nowMs(),
                     )
                     writeJournal(sqlite, journal)
+                    mergedByThisRun = true
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                return PairMigrationResult(
+                    false,
+                    journal.stage,
+                    error.message ?: "Не удалось перенести записи",
+                    journal,
+                )
+            }
+            if (!mergedByThisRun) {
+                val refreshed = dao.getCoupleSpace(targetId)
+                val refreshedState = PairMigrationState.normalize(refreshed?.pairMigrationState)
+                val markerMatches = refreshed?.pairMigrationSourceId == sourceId &&
+                    refreshed.pairMigrationSourceChecksum == checksum
+                if (markerMatches &&
+                    (refreshedState == PairMigrationState.MERGE_COMMITTED ||
+                        refreshedState == PairMigrationState.COMPLETED)
+                ) {
+                    journal = readJournal(sqlite, migrationId) ?: journal.copy(
+                        stage = STAGE_RECORDS_MERGED,
+                        status = STATUS_IN_PROGRESS,
+                        sourceChecksum = checksum,
+                        lastError = null,
+                        updatedAt = nowMs(),
+                    )
+                    writeJournal(sqlite, journal)
+                } else {
+                    return PairMigrationResult(
+                        false,
+                        journal.stage,
+                        blockedMessage ?: "Не удалось зафиксировать перенос",
+                        journal,
+                    )
                 }
             }
+        } else if (stageIndex(journal.stage) < stageIndex(STAGE_RECORDS_MERGED)) {
+            // MERGE_COMMITTED marker exists, but the journal was lost or stayed behind.
+            journal = journal.copy(
+                stage = STAGE_RECORDS_MERGED,
+                status = STATUS_IN_PROGRESS,
+                sourceChecksum = checksum,
+                lastError = null,
+                updatedAt = nowMs(),
+            )
+            writeJournal(sqlite, journal)
+        }
 
-            val mediaPending = countUnavailableMedia(sourceId)
-            if (mediaPending > 0) {
-                journal = journal.copy(
-                    mediaPending = mediaPending,
-                    status = STATUS_BLOCKED,
-                    lastError = "Недоступно фото исходного пространства: $mediaPending. Перенос не завершён.",
-                    updatedAt = nowMs(),
-                )
-                writeJournal(sqlite, journal)
-                return@withContext PairMigrationResult(false, journal.stage, journal.lastError ?: "", journal)
+        val mediaPending = countUnavailableMedia(sourceId)
+        if (mediaPending > 0) {
+            journal = journal.copy(
+                mediaPending = mediaPending,
+                status = STATUS_BLOCKED,
+                lastError = "Недоступно фото исходного пространства: $mediaPending. Перенос не завершён.",
+                updatedAt = nowMs(),
+            )
+            writeJournal(sqlite, journal)
+            return PairMigrationResult(false, journal.stage, journal.lastError ?: "", journal)
+        }
+
+        if (stageIndex(journal.stage) < stageIndex(STAGE_OUTBOX_RECONCILED)) {
+            val rewired = reconcileOutbox(sourceId, targetId)
+            journal = journal.copy(
+                stage = STAGE_OUTBOX_RECONCILED,
+                status = STATUS_IN_PROGRESS,
+                outboxRewired = rewired,
+                mediaPending = 0,
+                lastError = null,
+                updatedAt = nowMs(),
+            )
+            writeJournal(sqlite, journal)
+        }
+
+        val verificationError = verifyCounts(sourceId, targetId)
+        if (verificationError != null) {
+            journal = journal.copy(
+                status = STATUS_BLOCKED,
+                lastError = verificationError,
+                updatedAt = nowMs(),
+            )
+            writeJournal(sqlite, journal)
+            return PairMigrationResult(false, journal.stage, verificationError, journal)
+        }
+
+        // Финальная запись журнала и состояния цели — в одной транзакции,
+        // чтобы сбой между ними не оставил журнал COMPLETED при состоянии MERGE_COMMITTED.
+        database.withTransaction {
+            val target = dao.getCoupleSpace(targetId)
+            if (target != null &&
+                PairMigrationState.normalize(target.pairMigrationState) == PairMigrationState.MERGE_COMMITTED
+            ) {
+                dao.upsertCoupleSpace(target.copy(pairMigrationState = PairMigrationState.COMPLETED))
             }
-
-            if (stageIndex(journal.stage) < stageIndex(STAGE_OUTBOX_RECONCILED)) {
-                val rewired = reconcileOutbox(sourceId, targetId)
-                journal = journal.copy(
-                    stage = STAGE_OUTBOX_RECONCILED,
-                    status = STATUS_IN_PROGRESS,
-                    outboxRewired = rewired,
-                    mediaPending = 0,
-                    lastError = null,
-                    updatedAt = nowMs(),
-                )
-                writeJournal(sqlite, journal)
-            }
-
-            val verificationError = verifyCounts(sourceId, targetId)
-            if (verificationError != null) {
-                journal = journal.copy(
-                    status = STATUS_BLOCKED,
-                    lastError = verificationError,
-                    updatedAt = nowMs(),
-                )
-                writeJournal(sqlite, journal)
-                return@withContext PairMigrationResult(false, journal.stage, verificationError, journal)
-            }
-
             journal = journal.copy(
                 stage = STAGE_COMMITTED,
                 status = STATUS_COMPLETED,
@@ -206,8 +386,21 @@ class PairSpaceMigrator(
                 updatedAt = nowMs(),
             )
             writeJournal(sqlite, journal)
-            PairMigrationResult(true, journal.stage, "Перенос завершён", journal)
         }
+        return PairMigrationResult(true, journal.stage, "Перенос завершён", journal)
+    }
+
+    private suspend fun markTargetUnknown(targetId: String) {
+        val target = dao.getCoupleSpace(targetId) ?: return
+        if (PairMigrationState.normalize(target.pairMigrationState) == PairMigrationState.UNKNOWN) return
+        dao.upsertCoupleSpace(target.copy(pairMigrationState = PairMigrationState.UNKNOWN))
+    }
+
+    private suspend fun markTargetCompleted(targetId: String) {
+        val target = dao.getCoupleSpace(targetId) ?: return
+        if (PairMigrationState.normalize(target.pairMigrationState) != PairMigrationState.MERGE_COMMITTED) return
+        dao.upsertCoupleSpace(target.copy(pairMigrationState = PairMigrationState.COMPLETED))
+    }
 
     private suspend fun mergeRecords(sourceId: String, targetId: String, stats: MergeStats) {
         dao.getAllNotesForMigration(sourceId).forEach { src ->
@@ -268,12 +461,13 @@ class PairSpaceMigrator(
             source.hugCountersJson,
             sourceId,
         )
-        val legacy = target.legacyHugCount + source.legacyHugCount
+        val legacy = Math.addExact(target.legacyHugCount, source.legacyHugCount)
+        val hugCount = Math.addExact(legacy, HugCounterState.total(mergedCounters))
         dao.upsertCoupleSpace(
             target.copy(
                 hugCountersJson = mergedCounters,
                 legacyHugCount = legacy,
-                hugCount = legacy + HugCounterState.total(mergedCounters),
+                hugCount = hugCount,
                 lastHugBy = if (source.lastHugAt > target.lastHugAt) source.lastHugBy else target.lastHugBy,
                 lastHugAt = maxOf(target.lastHugAt, source.lastHugAt),
                 updatedAt = maxOf(target.updatedAt, source.updatedAt, now),
@@ -450,5 +644,17 @@ class PairSpaceMigrator(
             put("updatedAt", journal.updatedAt)
         }
         db.insert("pair_migration_journal", SQLiteDatabase.CONFLICT_REPLACE, values)
+    }
+
+    companion object {
+        private val migrationMutex = Mutex()
+
+        private const val UNKNOWN_STATE_MESSAGE =
+            "Состояние целевого пространства не определено после восстановления старой копии. " +
+                "Перенос заблокирован, чтобы не задвоить данные."
+        private const val FOREIGN_TARGET_MESSAGE =
+            "Целевое пространство уже перенесено из другого пространства. Повторный перенос заблокирован."
+        private const val SOURCE_CHANGED_MESSAGE =
+            "Данные исходного пространства изменились после переноса. Повторный перенос заблокирован."
     }
 }

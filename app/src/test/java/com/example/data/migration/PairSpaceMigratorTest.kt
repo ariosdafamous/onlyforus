@@ -10,16 +10,22 @@ import com.example.data.local.LoveNoteEntity
 import com.example.data.local.MemoryEntity
 import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -224,6 +230,372 @@ class PairSpaceMigratorTest {
             assertEquals("BLOCKED", result.journal?.status)
             assertEquals(1, result.journal?.mediaPending)
             assertEquals(1, dao.getAllMemoriesForMigration("MAINSPACE").size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun successfulMigrationWritesMarkerAndInstanceIdToTarget() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = openDb(context)
+        try {
+            val dao = db.dao()
+            dao.upsertCoupleSpace(space("OLDSPACE"))
+            dao.upsertCoupleSpace(space("MAINSPACE"))
+            dao.upsertNote(note("n1", "OLDSPACE"))
+
+            val result = PairSpaceMigrator(db, dao, nowMs = { 1000L }).migrate("OLDSPACE", "MAINSPACE")
+
+            assertTrue(result.message, result.success)
+            val target = dao.getCoupleSpace("MAINSPACE")!!
+            assertEquals(PairMigrationState.COMPLETED, target.pairMigrationState)
+            assertEquals("OLDSPACE", target.pairMigrationSourceId)
+            assertNotNull(target.pairMigrationSourceChecksum)
+            assertEquals(1000L, target.pairMigrationCompletedAt)
+            assertNotNull(target.pairMigrationTargetInstanceId)
+            assertTrue(target.pairMigrationTargetInstanceId!!.isNotBlank())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun restoredOldBackupTargetInUnknownStateIsBlocked() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = openDb(context)
+        try {
+            val dao = db.dao()
+            val sourceCounters = HugCounterState.increment("{}", Partner.LYOVA, "dev")
+            val targetCounters = HugCounterState.increment("{}", Partner.LYOVA, "dev")
+            dao.upsertCoupleSpace(
+                space("OLDSPACE").copy(
+                    hugCountersJson = sourceCounters,
+                    legacyHugCount = 3L,
+                    hugCount = 4L,
+                ),
+            )
+            dao.upsertCoupleSpace(
+                space("MAINSPACE").copy(
+                    hugCountersJson = targetCounters,
+                    legacyHugCount = 5L,
+                    hugCount = 6L,
+                    pairMigrationState = PairMigrationState.UNKNOWN,
+                    pairMigrationTargetInstanceId = "restored-instance",
+                ),
+            )
+            dao.upsertNote(note("n1", "OLDSPACE"))
+
+            val result = PairSpaceMigrator(db, dao, nowMs = { 1000L }).migrate("OLDSPACE", "MAINSPACE")
+
+            assertFalse(result.success)
+            assertTrue(result.message, result.message.contains("не определено"))
+            val target = dao.getCoupleSpace("MAINSPACE")!!
+            assertEquals(5L, target.legacyHugCount)
+            assertEquals(1L, HugCounterState.total(target.hugCountersJson))
+            assertEquals(0, dao.countAllNotes("MAINSPACE"))
+            assertEquals(PairMigrationState.UNKNOWN, target.pairMigrationState)
+            assertEquals("restored-instance", target.pairMigrationTargetInstanceId)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun markerPreventsDoubleHugCountersWhenJournalIsLost() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = openDb(context)
+        try {
+            val dao = db.dao()
+            val sourceCounters = HugCounterState.increment("{}", Partner.LYOVA, "dev")
+            val targetCounters = HugCounterState.increment("{}", Partner.LYOVA, "dev")
+            dao.upsertCoupleSpace(
+                space("OLDSPACE").copy(
+                    hugCountersJson = sourceCounters,
+                    legacyHugCount = 3L,
+                    hugCount = 4L,
+                ),
+            )
+            dao.upsertCoupleSpace(
+                space("MAINSPACE").copy(
+                    hugCountersJson = targetCounters,
+                    legacyHugCount = 5L,
+                    hugCount = 6L,
+                ),
+            )
+            dao.upsertNote(note("n1", "OLDSPACE"))
+
+            val migrator = PairSpaceMigrator(db, dao, nowMs = { 1000L })
+            assertTrue(migrator.migrate("OLDSPACE", "MAINSPACE").success)
+            val completed = dao.getCoupleSpace("MAINSPACE")!!
+            val markerSource = completed.pairMigrationSourceId
+            val instanceId = completed.pairMigrationTargetInstanceId
+            assertEquals(PairMigrationState.COMPLETED, completed.pairMigrationState)
+
+            // Журнал потерян (например, восстановлена копия без таблицы журнала).
+            db.openHelper.writableDatabase.execSQL("DELETE FROM pair_migration_journal")
+
+            val rerun = migrator.migrate("OLDSPACE", "MAINSPACE")
+            assertTrue(rerun.message, rerun.success)
+            val after = dao.getCoupleSpace("MAINSPACE")!!
+            assertEquals(8L, after.legacyHugCount)
+            assertEquals(2L, HugCounterState.total(after.hugCountersJson))
+            assertEquals(10L, after.hugCount)
+            assertEquals(1, dao.countAllNotes("MAINSPACE"))
+            assertEquals(markerSource, after.pairMigrationSourceId)
+            assertEquals(instanceId, after.pairMigrationTargetInstanceId)
+            assertEquals(PairMigrationState.COMPLETED, after.pairMigrationState)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun changedSourceAfterMergeIsBlockedAndMarksTargetUnknown() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = openDb(context)
+        try {
+            val dao = db.dao()
+            val sourceCounters = HugCounterState.increment("{}", Partner.LYOVA, "dev")
+            val targetCounters = HugCounterState.increment("{}", Partner.LYOVA, "dev")
+            dao.upsertCoupleSpace(
+                space("OLDSPACE").copy(
+                    hugCountersJson = sourceCounters,
+                    legacyHugCount = 3L,
+                    hugCount = 4L,
+                ),
+            )
+            dao.upsertCoupleSpace(
+                space("MAINSPACE").copy(
+                    hugCountersJson = targetCounters,
+                    legacyHugCount = 5L,
+                    hugCount = 6L,
+                ),
+            )
+            dao.upsertNote(note("n1", "OLDSPACE"))
+
+            val migrator = PairSpaceMigrator(db, dao, nowMs = { 1000L })
+            assertTrue(migrator.migrate("OLDSPACE", "MAINSPACE").success)
+            db.openHelper.writableDatabase.execSQL("DELETE FROM pair_migration_journal")
+            dao.upsertNote(note("n2", "OLDSPACE"))
+
+            val rerun = migrator.migrate("OLDSPACE", "MAINSPACE")
+
+            assertFalse(rerun.success)
+            val after = dao.getCoupleSpace("MAINSPACE")!!
+            assertEquals(8L, after.legacyHugCount)
+            assertEquals(PairMigrationState.UNKNOWN, after.pairMigrationState)
+            // Повторная попытка остаётся заблокированной, legacy не удваивается.
+            assertFalse(migrator.migrate("OLDSPACE", "MAINSPACE").success)
+            assertEquals(8L, dao.getCoupleSpace("MAINSPACE")!!.legacyHugCount)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun targetAlreadyMigratedFromAnotherSourceIsBlocked() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = openDb(context)
+        try {
+            val dao = db.dao()
+            dao.upsertCoupleSpace(space("OLDSPACE").copy(legacyHugCount = 3L, hugCount = 3L))
+            dao.upsertCoupleSpace(space("MAINSPACE").copy(legacyHugCount = 5L, hugCount = 5L))
+            dao.upsertCoupleSpace(space("OTHERSPACE").copy(legacyHugCount = 4L, hugCount = 4L))
+            dao.upsertNote(note("n1", "OLDSPACE"))
+            dao.upsertNote(note("n2", "OTHERSPACE"))
+
+            val migrator = PairSpaceMigrator(db, dao, nowMs = { 1000L })
+            assertTrue(migrator.migrate("OLDSPACE", "MAINSPACE").success)
+
+            val foreign = migrator.migrate("OTHERSPACE", "MAINSPACE")
+
+            assertFalse(foreign.success)
+            assertEquals(8L, dao.getCoupleSpace("MAINSPACE")!!.legacyHugCount)
+            assertEquals(1, dao.countAllNotes("MAINSPACE"))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun journalLossAfterMergeCommittedResumesWithoutDoubleMerge() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = openDb(context)
+        val photo = File(context.cacheDir, "pair-migration-photo.jpg").apply {
+            writeBytes(byteArrayOf(1, 2, 3))
+        }
+        try {
+            val dao = db.dao()
+            val sourceCounters = HugCounterState.increment("{}", Partner.LYOVA, "dev")
+            val targetCounters = HugCounterState.increment("{}", Partner.LYOVA, "dev")
+            dao.upsertCoupleSpace(
+                space("OLDSPACE").copy(
+                    hugCountersJson = sourceCounters,
+                    legacyHugCount = 3L,
+                    hugCount = 4L,
+                ),
+            )
+            dao.upsertCoupleSpace(
+                space("MAINSPACE").copy(
+                    hugCountersJson = targetCounters,
+                    legacyHugCount = 5L,
+                    hugCount = 6L,
+                ),
+            )
+            dao.upsertMemory(
+                memory(
+                    "m1",
+                    "OLDSPACE",
+                    photoRemoteName = "photo.jpg",
+                    localPhotoPath = "/no/such/photo.jpg",
+                ),
+            )
+            val migrator = PairSpaceMigrator(db, dao, nowMs = { 1000L })
+
+            val blocked = migrator.migrate("OLDSPACE", "MAINSPACE")
+            assertFalse(blocked.success)
+            assertEquals("BLOCKED", blocked.journal?.status)
+            val merged = dao.getCoupleSpace("MAINSPACE")!!
+            assertEquals(PairMigrationState.MERGE_COMMITTED, merged.pairMigrationState)
+            assertEquals("OLDSPACE", merged.pairMigrationSourceId)
+            assertEquals(8L, merged.legacyHugCount)
+
+            // Фото появилось на месте, а журнал потерян.
+            dao.upsertMemory(
+                memory(
+                    "m1",
+                    "OLDSPACE",
+                    photoRemoteName = "photo.jpg",
+                    localPhotoPath = photo.absolutePath,
+                ),
+            )
+            db.openHelper.writableDatabase.execSQL("DELETE FROM pair_migration_journal")
+
+            val resumed = migrator.migrate("OLDSPACE", "MAINSPACE")
+
+            assertTrue(resumed.message, resumed.success)
+            val after = dao.getCoupleSpace("MAINSPACE")!!
+            assertEquals(8L, after.legacyHugCount)
+            assertEquals(2L, HugCounterState.total(after.hugCountersJson))
+            assertEquals(10L, after.hugCount)
+            assertEquals(PairMigrationState.COMPLETED, after.pairMigrationState)
+        } finally {
+            photo.delete()
+            db.close()
+        }
+    }
+
+    @Test
+    fun concurrentMigrationRunsDoNotDoubleCounters() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = openDb(context)
+        try {
+            val dao = db.dao()
+            dao.upsertCoupleSpace(
+                space("OLDSPACE").copy(
+                    hugCountersJson = HugCounterState.increment("{}", Partner.LYOVA, "dev"),
+                    legacyHugCount = 3L,
+                    hugCount = 4L,
+                ),
+            )
+            dao.upsertCoupleSpace(
+                space("MAINSPACE").copy(
+                    hugCountersJson = HugCounterState.increment("{}", Partner.LYOVA, "dev"),
+                    legacyHugCount = 5L,
+                    hugCount = 6L,
+                ),
+            )
+            dao.upsertNote(note("n1", "OLDSPACE"))
+
+            val results = listOf(
+                async(Dispatchers.IO) {
+                    PairSpaceMigrator(db, dao, nowMs = { 1000L }).migrate("OLDSPACE", "MAINSPACE")
+                },
+                async(Dispatchers.IO) {
+                    PairSpaceMigrator(db, dao, nowMs = { 1000L }).migrate("OLDSPACE", "MAINSPACE")
+                },
+            ).awaitAll()
+
+            assertTrue(results.all { it.success })
+            val target = dao.getCoupleSpace("MAINSPACE")!!
+            assertEquals(8L, target.legacyHugCount)
+            assertEquals(2L, HugCounterState.total(target.hugCountersJson))
+            assertEquals(10L, target.hugCount)
+            assertEquals(1, dao.countAllNotes("MAINSPACE"))
+            assertEquals(PairMigrationState.COMPLETED, target.pairMigrationState)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun completedJournalWithMergeCommittedStateSelfHealsOnRerun() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = openDb(context)
+        try {
+            val dao = db.dao()
+            val sourceCounters = HugCounterState.increment("{}", Partner.LYOVA, "dev")
+            val targetCounters = HugCounterState.increment("{}", Partner.LYOVA, "dev")
+            dao.upsertCoupleSpace(
+                space("OLDSPACE").copy(
+                    hugCountersJson = sourceCounters,
+                    legacyHugCount = 3L,
+                    hugCount = 4L,
+                ),
+            )
+            dao.upsertCoupleSpace(
+                space("MAINSPACE").copy(
+                    hugCountersJson = targetCounters,
+                    legacyHugCount = 5L,
+                    hugCount = 6L,
+                ),
+            )
+            dao.upsertNote(note("n1", "OLDSPACE"))
+            val migrator = PairSpaceMigrator(db, dao, nowMs = { 1000L })
+            assertTrue(migrator.migrate("OLDSPACE", "MAINSPACE").success)
+
+            // Имитируем сбой между записью журнала COMPLETED и обновлением состояния цели.
+            val completed = dao.getCoupleSpace("MAINSPACE")!!
+            dao.upsertCoupleSpace(completed.copy(pairMigrationState = PairMigrationState.MERGE_COMMITTED))
+
+            val rerun = migrator.migrate("OLDSPACE", "MAINSPACE")
+
+            assertTrue(rerun.message, rerun.success)
+            val after = dao.getCoupleSpace("MAINSPACE")!!
+            assertEquals(PairMigrationState.COMPLETED, after.pairMigrationState)
+            assertEquals(8L, after.legacyHugCount)
+            assertEquals(2L, HugCounterState.total(after.hugCountersJson))
+            assertEquals(10L, after.hugCount)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun legacyHugOverflowRollsBackMigration() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = openDb(context)
+        try {
+            val dao = db.dao()
+            dao.upsertCoupleSpace(space("OLDSPACE").copy(legacyHugCount = 5L, hugCount = 5L))
+            dao.upsertCoupleSpace(
+                space("MAINSPACE").copy(
+                    legacyHugCount = Long.MAX_VALUE - 1,
+                    hugCount = Long.MAX_VALUE - 1,
+                ),
+            )
+            dao.upsertNote(note("n1", "OLDSPACE"))
+
+            val result = PairSpaceMigrator(db, dao, nowMs = { 1000L }).migrate("OLDSPACE", "MAINSPACE")
+
+            assertFalse(result.success)
+            val target = dao.getCoupleSpace("MAINSPACE")!!
+            assertEquals(Long.MAX_VALUE - 1, target.legacyHugCount)
+            assertEquals(0, dao.countAllNotes("MAINSPACE"))
+            assertNull(target.pairMigrationSourceId)
+            assertEquals(PairMigrationState.NEW, target.pairMigrationState)
+            assertTrue(dao.getPendingOps("MAINSPACE").isEmpty())
         } finally {
             db.close()
         }
