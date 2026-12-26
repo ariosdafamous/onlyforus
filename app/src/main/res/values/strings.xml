@@ -29,7 +29,7 @@
     <string name="cd_random_idea">Выбрать случайную идею</string>
 
     <!-- Home -->
-    <string name="home_subtitle">Наше маленькое пространство</string>
+    <string name="home_subtitle">Наша маленькая история</string>
     <string name="home_set_start_date">Указать дату начала</string>
     <string name="home_together_label">Мы вместе уже</string>
     <string name="home_mood_section">Как вы сегодня?</string>

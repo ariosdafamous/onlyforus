@@ -36,6 +36,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.UUID
 import com.example.data.migration.PairMigrationResult
@@ -157,17 +158,188 @@ class CoupleRepository(
         val normalized = YandexSessionStore.normalizeDiskFolderPath(folderPath)
         val check = syncEngine.verifySharedFolderAccess(normalized, coupleId)
         if (check.isFailure) {
-            return Result.failure(check.exceptionOrNull() ?: Exception("Не удалось открыть папку на Яндекс Диске"))
+            return Result.failure(check.exceptionOrNull() ?: Exception("Не удалось открыть общую папку"))
         }
         if (check.getOrNull() != true) {
             return Result.failure(
-                IllegalStateException("Папка «$normalized» не найдена или недоступна. Проверьте путь к принятой общей папке Яндекс Диска."),
+                IllegalStateException("Не удалось открыть общую папку. Проверьте путь к папке или попробуйте найти её автоматически."),
             )
         }
         _syncStatus.update { it.copy(sharedFolderPath = normalized, isFolderConnected = true) }
         enqueueBackgroundSync(coupleId)
         return syncNow(coupleId)
     }
+
+    suspend fun discoverAccessibleCoupleSpaces(): Result<List<DiscoveredCoupleSpace>> =
+        discoverAccessibleCoupleSpacesDetailed().map { it.spaces }
+
+    suspend fun discoverAccessibleCoupleSpacesDetailed(): Result<CoupleDiscoveryOutcome> =
+        syncEngine.discoverAccessibleCoupleSpacesDetailed().map { outcome ->
+            outcome.copy(
+                spaces = outcome.spaces.map { space ->
+                    space.copy(isOwnedByCurrentUser = space.ownerUid == currentUserId)
+                },
+            )
+        }
+
+    /**
+     * Read-only cloud validation for the pair settings screen. It checks only
+     * the currently configured folder, reads couple.json directly from Yandex
+     * Disk and never writes local storage or changes the session folder.
+     */
+    suspend fun checkPairConnection(coupleId: String): PairConnectionCheckResult =
+        withContext(Dispatchers.IO) {
+            val checkedAt = System.currentTimeMillis()
+            val normalizedId = coupleId.trim().uppercase()
+            val folderPath = YandexSessionStore.normalizeDiskFolderPath(
+                sessionStore.getSharedFolderPath(),
+            )
+            var folderAvailable: Boolean? = null
+            var coupleJsonReadable: Boolean? = null
+            var coupleJsonValid: Boolean? = null
+
+            fun failure(
+                failure: PairConnectionFailure,
+                message: String,
+                diagnostic: String?,
+                httpCode: Int? = null,
+                members: List<String> = emptyList(),
+            ) = PairConnectionCheckResult(
+                folderPath = folderPath,
+                folderAvailable = folderAvailable,
+                coupleJsonReadable = coupleJsonReadable,
+                coupleJsonValid = coupleJsonValid,
+                cloudMemberUids = members,
+                failure = failure,
+                httpCode = httpCode,
+                errorMessage = message,
+                diagnostic = diagnostic,
+                checkedAt = checkedAt,
+            )
+
+            try {
+                val exists = diskClient.folderExists(folderPath)
+                folderAvailable = exists
+                if (!exists) {
+                    coupleJsonValid = false
+                    return@withContext failure(
+                        failure = PairConnectionFailure.NO_FOLDER_ACCESS,
+                        message = "Общая папка не найдена или недоступна. Проверьте путь к папке и доступ к Яндекс Диску.",
+                        diagnostic = "folderExists($folderPath) = false (404)",
+                        httpCode = 404,
+                    )
+                }
+
+                val rawSnapshot = diskClient.downloadText("$folderPath/couple.json")
+                if (rawSnapshot == null) {
+                    coupleJsonReadable = false
+                    coupleJsonValid = false
+                    return@withContext failure(
+                        failure = PairConnectionFailure.CHECK_FAILED,
+                        message = "В общей папке не найден файл couple.json. Проверьте выбранную папку.",
+                        diagnostic = "$folderPath/couple.json: 404",
+                        httpCode = 404,
+                    )
+                }
+                coupleJsonReadable = true
+
+                val json = runCatching { JSONObject(rawSnapshot) }.getOrNull()
+                if (json == null) {
+                    coupleJsonValid = false
+                    return@withContext failure(
+                        failure = PairConnectionFailure.CHECK_FAILED,
+                        message = "Файл couple.json повреждён: не удалось прочитать данные пары.",
+                        diagnostic = "$folderPath/couple.json: invalid JSON",
+                    )
+                }
+
+                val remoteId = json.optString("id").trim()
+                if (!remoteId.equals(normalizedId, ignoreCase = true)) {
+                    coupleJsonValid = false
+                    val reason = if (remoteId.isBlank()) {
+                        "В файле couple.json отсутствует код пары."
+                    } else {
+                        "В общей папке находится другая пара: код не совпадает."
+                    }
+                    return@withContext failure(
+                        failure = PairConnectionFailure.CHECK_FAILED,
+                        message = reason,
+                        diagnostic = "$folderPath/couple.json: expected id=$normalizedId, actual id=${remoteId.ifBlank { "<blank>" }}",
+                    )
+                }
+
+                val members = buildList {
+                    json.optJSONArray("memberUids")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).trim()
+                                .takeIf { it.isNotBlank() }
+                                ?.let(::add)
+                        }
+                    }
+                }.distinct()
+                if (members.isEmpty()) {
+                    coupleJsonValid = false
+                    return@withContext failure(
+                        failure = PairConnectionFailure.CHECK_FAILED,
+                        message = "В данных пары не указаны участники (memberUids).",
+                        diagnostic = "$folderPath/couple.json: memberUids пуст или отсутствует",
+                    )
+                }
+
+                coupleJsonValid = true
+                if (currentUserId !in members) {
+                    return@withContext failure(
+                        failure = PairConnectionFailure.CHECK_FAILED,
+                        message = "В облачных данных пары не найден текущий аккаунт. Проверьте, что вы вошли в правильный Яндекс-аккаунт.",
+                        diagnostic = "$folderPath/couple.json: currentUserId=$currentUserId отсутствует в memberUids=$members",
+                        members = members,
+                    )
+                }
+
+                PairConnectionCheckResult(
+                    folderPath = folderPath,
+                    folderAvailable = true,
+                    coupleJsonReadable = true,
+                    coupleJsonValid = true,
+                    cloudMemberUids = members,
+                    failure = PairConnectionFailure.NONE,
+                    checkedAt = checkedAt,
+                    diagnostic = "$folderPath/couple.json: id=$remoteId; members=${members.size}",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SyncApiException) {
+                logAppError(TAG, OperationType.GET, "checkPairConnection:$coupleId", e)
+                val failureType = if (e.httpCode in setOf(401, 403, 404)) {
+                    PairConnectionFailure.NO_FOLDER_ACCESS
+                } else {
+                    PairConnectionFailure.CHECK_FAILED
+                }
+                if (failureType == PairConnectionFailure.NO_FOLDER_ACCESS) {
+                    folderAvailable = false
+                }
+                failure(
+                    failure = failureType,
+                    message = friendlyPairConnectionError(e.httpCode),
+                    diagnostic = "HTTP ${e.httpCode} (${e.errorCode ?: "unknown"}): ${e.message}",
+                    httpCode = e.httpCode,
+                )
+            } catch (e: IOException) {
+                logAppError(TAG, OperationType.GET, "checkPairConnection:$coupleId", e)
+                failure(
+                    failure = PairConnectionFailure.CHECK_FAILED,
+                    message = friendlyPairConnectionError(null, networkFailure = true),
+                    diagnostic = "${e.javaClass.simpleName}: ${e.message.orEmpty()}",
+                )
+            } catch (e: Exception) {
+                logAppError(TAG, OperationType.GET, "checkPairConnection:$coupleId", e)
+                failure(
+                    failure = PairConnectionFailure.CHECK_FAILED,
+                    message = "Не удалось проверить подключение: ${e.localizedMessage ?: "неизвестная ошибка"}.",
+                    diagnostic = "${e.javaClass.simpleName}: ${e.message.orEmpty()}",
+                )
+            }
+        }
 
     // --- Onboarding / Pairing ---
 
@@ -183,7 +355,7 @@ class CoupleRepository(
             return PairMigrationResult(
                 success = false,
                 stage = MIGRATION_STAGE_PREPARED,
-                message = "Код должен состоять из 6–16 латинских букв и цифр",
+                message = "Код приглашения должен состоять из 6–16 латинских букв и цифр",
                 journal = null,
             )
         }
@@ -191,7 +363,7 @@ class CoupleRepository(
             return PairMigrationResult(
                 success = false,
                 stage = MIGRATION_STAGE_PREPARED,
-                message = "Исходное и целевое пространство совпадают",
+                message = "Текущая и новая пара совпадают",
                 journal = null,
             )
         }
@@ -199,7 +371,7 @@ class CoupleRepository(
             return PairMigrationResult(
                 success = false,
                 stage = MIGRATION_STAGE_PREPARED,
-                message = "Исходное пространство не найдено",
+                message = "Текущая пара не найдена",
                 journal = null,
             )
         }
@@ -207,7 +379,7 @@ class CoupleRepository(
             return PairMigrationResult(
                 success = false,
                 stage = MIGRATION_STAGE_PREPARED,
-                message = error.localizedMessage ?: "Не удалось загрузить целевое пространство",
+                message = error.localizedMessage ?: "Не удалось открыть новую пару",
                 journal = null,
             )
         }
@@ -221,27 +393,27 @@ class CoupleRepository(
                 val folderPath = syncEngine.findSharedFolderPath(requestedTargetId)
                     ?: return@withContext Result.failure(
                         IllegalStateException(
-                            "Не удалось найти общую папку с пространством $requestedTargetId на Яндекс Диске. " +
-                                "Проверьте код и убедитесь, что приглашение на папку принято.",
+                            "Не удалось найти пару с кодом $requestedTargetId. " +
+                                "Проверьте код приглашения и доступ к общей папке.",
                         ),
                     )
                 val rawSnapshot = diskClient.downloadText("$folderPath/couple.json")
                     ?: return@withContext Result.failure(
-                        IllegalStateException("В общей папке нет файла пространства couple.json."),
+                        IllegalStateException("В общей папке нет данных пары. Попробуйте найти папку ещё раз."),
                     )
                 val json = runCatching { JSONObject(rawSnapshot) }.getOrNull()
                     ?: return@withContext Result.failure(
-                        IllegalStateException("Файл пространства повреждён. Проверьте общую папку OnlyForUs."),
+                        IllegalStateException("Не удалось прочитать данные пары. Попробуйте ещё раз."),
                     )
                 val remoteId = json.optString("id").trim()
                 if (remoteId.isBlank()) {
                     return@withContext Result.failure(
-                        IllegalStateException("В общей папке нет кода пространства OnlyForUs."),
+                        IllegalStateException("В общей папке не найден код приглашения."),
                     )
                 }
                 if (!remoteId.equals(requestedTargetId, ignoreCase = true)) {
                     return@withContext Result.failure(
-                        IllegalStateException("Код в найденной папке не совпадает с кодом пространства, куда переносим."),
+                        IllegalStateException("Код приглашения не совпадает с найденной парой."),
                     )
                 }
                 val entity = parseRemoteCoupleSpace(remoteId, json, System.currentTimeMillis())
@@ -402,7 +574,7 @@ class CoupleRepository(
             if (completedTarget == null || completedTarget.pairMigrationSourceId != existingCoupleId) {
                 return Result.failure(
                     IllegalStateException(
-                        "У этого аккаунта уже есть пространство пары. Сначала безопасно перенесите его данные, затем создавайте новое.",
+                        "У вас уже есть пара. Сначала перенесите её данные, затем создавайте новую.",
                     ),
                 )
             }
@@ -435,7 +607,7 @@ class CoupleRepository(
             val remoteInitialization = syncEngine.initializeCoupleSpace(normalizedFolder, coupleEntity)
             if (remoteInitialization.isFailure) {
                 return Result.failure(
-                    remoteInitialization.exceptionOrNull() ?: IllegalStateException("Не удалось создать общее пространство на Яндекс Диске"),
+                    remoteInitialization.exceptionOrNull() ?: IllegalStateException("Не удалось создать пару. Попробуйте ещё раз."),
                 )
             }
 
@@ -470,7 +642,7 @@ class CoupleRepository(
     suspend fun joinCoupleSpace(rawCode: String, role: Partner, folderPath: String): Result<String> {
         val code = rawCode.trim().uppercase()
         if (!code.matches(Regex("^[A-Z0-9]{6,16}$"))) {
-            return Result.failure(IllegalArgumentException("Код должен состоять из 6–16 латинских букв и цифр"))
+            return Result.failure(IllegalArgumentException("Код приглашения должен состоять из 6–16 латинских букв и цифр"))
         }
         val existingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
         val requestedFolder = runCatching {
@@ -491,7 +663,7 @@ class CoupleRepository(
         ) {
             return Result.failure(
                 IllegalStateException(
-                    "У этого аккаунта уже подключено пространство. Нельзя менять его код или папку, пока данные и очередь синхронизации не перенесены безопасно.",
+                    "У вас уже есть пара. Сначала перенесите её данные, затем подключайтесь к другой паре.",
                 ),
             )
         }
@@ -522,18 +694,18 @@ class CoupleRepository(
             if (remoteCoupleRaw == null) {
                 return Result.failure(
                     IllegalStateException(
-                        "Не удалось найти общую папку OnlyForUs. Убедитесь, что приглашение Яндекс Диска принято и папка доступна вашему аккаунту.",
+                        "Не удалось подключиться к паре. Проверьте код приглашения и убедитесь, что доступ к общей папке уже открыт.",
                     ),
                 )
             }
             val remoteJson = parsedRemoteJson
-                ?: return Result.failure(IllegalStateException("Файл пространства повреждён. Проверьте общую папку OnlyForUs."))
+                ?: return Result.failure(IllegalStateException("Не удалось прочитать данные пары. Попробуйте ещё раз."))
             val resolvedCoupleId = discoveredCoupleId
-                ?: return Result.failure(IllegalStateException("В общей папке нет кода пространства OnlyForUs."))
+                ?: return Result.failure(IllegalStateException("В общей папке не найден код приглашения."))
             if (!resolvedCoupleId.equals(code, ignoreCase = true)) {
                 return Result.failure(
                     IllegalStateException(
-                        "Код приглашения не совпадает с пространством в найденной папке Яндекс Диска.",
+                        "Код приглашения не подходит к найденной паре. Проверьте код.",
                     ),
                 )
             }
@@ -544,7 +716,7 @@ class CoupleRepository(
             ) {
                 return Result.failure(
                     IllegalStateException(
-                        "У этого аккаунта уже подключено пространство. Нельзя менять его код или папку, пока данные и очередь синхронизации не перенесены безопасно.",
+                        "У вас уже есть пара. Сначала перенесите её данные, затем подключайтесь к другой паре.",
                     ),
                 )
             }

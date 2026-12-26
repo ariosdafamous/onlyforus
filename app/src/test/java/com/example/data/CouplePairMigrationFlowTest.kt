@@ -13,8 +13,21 @@ import com.example.data.migration.PairMigrationState
 import com.example.data.yandex.YandexDiskClient
 import com.example.data.yandex.YandexDiskSyncEngine
 import com.example.data.yandex.YandexSessionStore
+import com.example.ui.CoupleScreenState
 import com.example.ui.CoupleViewModel
+import com.example.ui.TransferOldDataStatus
+import com.example.ui.TransferOldDataUiState
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -36,6 +49,7 @@ import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class CouplePairMigrationFlowTest {
@@ -108,7 +122,7 @@ class CouplePairMigrationFlowTest {
             val result = f.repository.migrateCoupleSpace(SOURCE_ID, TARGET_ID)
 
             assertFalse(result.success)
-            assertTrue(result.message, result.message.contains("Не удалось найти общую папку"))
+            assertTrue(result.message, result.message.contains("Не удалось найти пару с кодом"))
             assertNull(f.dao.getCoupleSpace(TARGET_ID))
             assertEquals(sourceBefore, f.dao.getCoupleSpace(SOURCE_ID))
             assertEquals(SOURCE_ID, f.dao.getUserProfile(USER_ID)?.coupleId)
@@ -130,11 +144,11 @@ class CouplePairMigrationFlowTest {
 
             val tooShort = f.repository.migrateCoupleSpace(SOURCE_ID, "AB")
             assertFalse(tooShort.success)
-            assertEquals("Код должен состоять из 6–16 латинских букв и цифр", tooShort.message)
+            assertEquals("Код приглашения должен состоять из 6–16 латинских букв и цифр", tooShort.message)
 
             val cyrillic = f.repository.migrateCoupleSpace(SOURCE_ID, "ПРИВЕТ123")
             assertFalse(cyrillic.success)
-            assertEquals("Код должен состоять из 6–16 латинских букв и цифр", cyrillic.message)
+            assertEquals("Код приглашения должен состоять из 6–16 латинских букв и цифр", cyrillic.message)
 
             assertEquals(requestsBefore, f.disk.requests.size)
             assertNull(f.dao.getCoupleSpace(TARGET_ID))
@@ -167,7 +181,7 @@ class CouplePairMigrationFlowTest {
 
             assertTrue(blocked.isFailure)
             assertTrue(
-                blocked.exceptionOrNull()?.message.orEmpty().contains("уже подключено пространство"),
+                blocked.exceptionOrNull()?.message.orEmpty().contains("уже есть пара"),
             )
             assertEquals(SOURCE_ID, f.dao.getUserProfile(USER_ID)?.coupleId)
             assertEquals(SOURCE_FOLDER, f.sessionStore.getSharedFolderPath())
@@ -186,7 +200,7 @@ class CouplePairMigrationFlowTest {
 
             assertTrue(foreign.isFailure)
             assertTrue(
-                foreign.exceptionOrNull()?.message.orEmpty().contains("уже подключено пространство"),
+                foreign.exceptionOrNull()?.message.orEmpty().contains("уже есть пара"),
             )
             assertEquals(SOURCE_ID, f.dao.getUserProfile(USER_ID)?.coupleId)
             assertEquals(SOURCE_FOLDER, f.sessionStore.getSharedFolderPath())
@@ -247,7 +261,7 @@ class CouplePairMigrationFlowTest {
 
             val blocked = f.repository.createCoupleSpace(Partner.ULYASHA, NEW_FOLDER)
             assertTrue(blocked.isFailure)
-            assertTrue(blocked.exceptionOrNull()?.message.orEmpty().contains("уже есть пространство пары"))
+            assertTrue(blocked.exceptionOrNull()?.message.orEmpty().contains("уже есть пара"))
             assertEquals(SOURCE_ID, f.dao.getUserProfile(USER_ID)?.coupleId)
             assertEquals(SOURCE_FOLDER, f.sessionStore.getSharedFolderPath())
             assertFalse(f.disk.folders.contains(NEW_FOLDER))
@@ -261,7 +275,7 @@ class CouplePairMigrationFlowTest {
             )
             val wrongSource = f.repository.createCoupleSpace(Partner.ULYASHA, NEW_FOLDER)
             assertTrue(wrongSource.isFailure)
-            assertTrue(wrongSource.exceptionOrNull()?.message.orEmpty().contains("уже есть пространство пары"))
+            assertTrue(wrongSource.exceptionOrNull()?.message.orEmpty().contains("уже есть пара"))
 
             val migration = f.repository.migrateCoupleSpace(SOURCE_ID, TARGET_ID)
             assertTrue(migration.message, migration.success)
@@ -355,6 +369,251 @@ class CouplePairMigrationFlowTest {
                 photo.delete()
             }
         }
+    }
+
+    @Test
+    fun transferOldDataMigratesThenJoinsSwitchesProfileAndIgnoresRepeatedStart() = runBlocking {
+        val targetRemote = space(TARGET_ID).copy(
+            legacyHugCount = 2L,
+            hugCount = 2L,
+            memberUidsCsv = "owner-target,partner-target",
+        )
+        withFixture(
+            diskFiles = mapOf("$TARGET_FOLDER/couple.json" to YandexDiskSyncEngine.serializeCoupleSnapshot(targetRemote)),
+            diskFolders = setOf(TARGET_FOLDER, "$TARGET_FOLDER/changes", "$TARGET_FOLDER/media"),
+        ) { f ->
+            val source = space(SOURCE_ID).copy(legacyHugCount = 3L, hugCount = 3L)
+            seedSource(f, source)
+            f.dao.upsertNote(note("n1", SOURCE_ID))
+            val sourceBefore = f.dao.getCoupleSpace(SOURCE_ID)!!
+            val sourceNoteBefore = f.dao.getAllNotesForMigration(SOURCE_ID).single()
+
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+            try {
+                val viewModel = CoupleViewModel(f.repository, USER_ID, f.context)
+                viewModel.startTransferOldData(
+                    SOURCE_ID,
+                    TARGET_ID,
+                    Partner.ULYASHA,
+                    SOURCE_FOLDER,
+                    confirmed = true,
+                )
+                viewModel.startTransferOldData(
+                    SOURCE_ID,
+                    TARGET_ID,
+                    Partner.ULYASHA,
+                    SOURCE_FOLDER,
+                    confirmed = true,
+                )
+
+                val state = awaitTransferState(viewModel)
+
+                assertEquals(TransferOldDataStatus.COMPLETED, state.status)
+                assertTrue(state.message, state.message.contains("подключились"))
+                val profile = f.dao.getUserProfile(USER_ID)!!
+                assertEquals(TARGET_ID, profile.coupleId)
+                assertEquals(Partner.ULYASHA.name, profile.role)
+                assertEquals(TARGET_FOLDER, f.sessionStore.getSharedFolderPath())
+                val target = f.dao.getCoupleSpace(TARGET_ID)!!
+                assertEquals(PairMigrationState.COMPLETED, target.pairMigrationState)
+                assertEquals(SOURCE_ID, target.pairMigrationSourceId)
+                assertEquals(1, f.dao.countAllNotes(TARGET_ID))
+                assertEquals(1, f.dao.countAllNotes(SOURCE_ID))
+                assertEquals(sourceBefore, f.dao.getCoupleSpace(SOURCE_ID))
+                assertEquals(sourceNoteBefore, f.dao.getAllNotesForMigration(SOURCE_ID).single())
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+    }
+
+    @Test
+    fun transferOldDataWithoutExplicitConfirmationDoesNothing() = runBlocking {
+        val targetRemote = space(TARGET_ID).copy(legacyHugCount = 2L, hugCount = 2L)
+        withFixture(
+            diskFiles = mapOf("$TARGET_FOLDER/couple.json" to YandexDiskSyncEngine.serializeCoupleSnapshot(targetRemote)),
+            diskFolders = setOf(TARGET_FOLDER),
+        ) { f ->
+            val source = space(SOURCE_ID).copy(legacyHugCount = 3L, hugCount = 3L)
+            seedSource(f, source)
+            f.dao.upsertNote(note("n1", SOURCE_ID))
+            val sourceBefore = f.dao.getCoupleSpace(SOURCE_ID)!!
+            val requestsBefore = f.disk.requests.size
+
+            val viewModel = CoupleViewModel(f.repository, USER_ID, f.context)
+            viewModel.startTransferOldData(
+                SOURCE_ID,
+                TARGET_ID,
+                Partner.ULYASHA,
+                SOURCE_FOLDER,
+                confirmed = false,
+            )
+
+            val state = viewModel.transferOldDataState.value
+            assertEquals(TransferOldDataStatus.ERROR, state.status)
+            assertTrue(state.message, state.message.contains("подтвердите"))
+            assertEquals(requestsBefore, f.disk.requests.size)
+            assertNull(f.dao.getCoupleSpace(TARGET_ID))
+            assertEquals(sourceBefore, f.dao.getCoupleSpace(SOURCE_ID))
+            assertEquals(SOURCE_ID, f.dao.getUserProfile(USER_ID)?.coupleId)
+            assertEquals(SOURCE_FOLDER, f.sessionStore.getSharedFolderPath())
+            assertEquals(1, f.dao.countAllNotes(SOURCE_ID))
+        }
+    }
+
+    @Test
+    fun transferOldDataStopsOnMigrationFailureWithoutSwitchingProfileOrCallingJoin() = runBlocking {
+        withFixture { f ->
+            val source = space(SOURCE_ID).copy(legacyHugCount = 3L, hugCount = 3L)
+            seedSource(f, source)
+            f.dao.upsertNote(note("n1", SOURCE_ID))
+            val sourceBefore = f.dao.getCoupleSpace(SOURCE_ID)!!
+
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+            try {
+                val viewModel = CoupleViewModel(f.repository, USER_ID, f.context)
+                viewModel.startTransferOldData(
+                    SOURCE_ID,
+                    TARGET_ID,
+                    Partner.ULYASHA,
+                    SOURCE_FOLDER,
+                    confirmed = true,
+                )
+
+                val state = awaitTransferState(viewModel)
+
+                assertEquals(TransferOldDataStatus.ERROR, state.status)
+                assertFalse(state.message, state.message.contains(SOURCE_ID))
+                assertFalse(state.message, state.message.contains(TARGET_ID))
+                assertFalse(state.message, state.message.contains("PREPARED"))
+                assertFalse(state.message, state.message.contains("COMMITTED"))
+                assertNull(f.dao.getCoupleSpace(TARGET_ID))
+                assertEquals(sourceBefore, f.dao.getCoupleSpace(SOURCE_ID))
+                assertEquals(SOURCE_ID, f.dao.getUserProfile(USER_ID)?.coupleId)
+                assertEquals(SOURCE_FOLDER, f.sessionStore.getSharedFolderPath())
+                assertEquals(1, f.dao.countAllNotes(SOURCE_ID))
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+    }
+
+    @Test
+    fun transferOldDataRetryAfterFailedJoinDoesNotDuplicateAndWorksAfterRestart() = runBlocking {
+        val targetRemote = space(TARGET_ID).copy(
+            legacyHugCount = 2L,
+            hugCount = 2L,
+            memberUidsCsv = "owner-target,partner-target",
+        )
+        val targetSnapshot = YandexDiskSyncEngine.serializeCoupleSnapshot(targetRemote)
+        withFixture(
+            diskFiles = mapOf("$TARGET_FOLDER/couple.json" to targetSnapshot),
+            diskFolders = setOf(TARGET_FOLDER, "$TARGET_FOLDER/changes", "$TARGET_FOLDER/media"),
+        ) { f ->
+            val source = space(SOURCE_ID).copy(legacyHugCount = 3L, hugCount = 3L)
+            seedSource(f, source)
+            f.dao.upsertNote(note("n1", SOURCE_ID))
+            val sourceBefore = f.dao.getCoupleSpace(SOURCE_ID)!!
+
+            val migrated = f.repository.migrateCoupleSpace(SOURCE_ID, TARGET_ID)
+            assertTrue(migrated.message, migrated.success)
+            assertEquals(1, f.dao.countAllNotes(TARGET_ID))
+
+            // Simulate that the app was closed after migration, before join could finish.
+            f.disk.files.clear()
+            f.disk.folders.clear()
+
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+            try {
+                val firstAttempt = CoupleViewModel(f.repository, USER_ID, f.context)
+                firstAttempt.startTransferOldData(
+                    SOURCE_ID,
+                    TARGET_ID,
+                    Partner.ULYASHA,
+                    SOURCE_FOLDER,
+                    confirmed = true,
+                )
+                val failed = awaitTransferState(firstAttempt)
+
+                assertEquals(TransferOldDataStatus.ERROR, failed.status)
+                assertTrue(failed.message, failed.message.contains("Не удалось подключиться"))
+                assertEquals(SOURCE_ID, f.dao.getUserProfile(USER_ID)?.coupleId)
+                assertEquals(SOURCE_FOLDER, f.sessionStore.getSharedFolderPath())
+                assertEquals(1, f.dao.countAllNotes(TARGET_ID))
+                assertEquals(sourceBefore, f.dao.getCoupleSpace(SOURCE_ID))
+
+                // Simulate a fresh app process after the target folder becomes available again.
+                f.disk.files["$TARGET_FOLDER/couple.json"] = targetSnapshot
+                f.disk.folders.add(TARGET_FOLDER)
+                val retryAfterRestart = CoupleViewModel(f.repository, USER_ID, f.context)
+                retryAfterRestart.startTransferOldData(
+                    SOURCE_ID,
+                    TARGET_ID,
+                    Partner.ULYASHA,
+                    SOURCE_FOLDER,
+                    confirmed = true,
+                )
+                val retried = awaitTransferState(retryAfterRestart)
+
+                assertEquals(TransferOldDataStatus.COMPLETED, retried.status)
+                assertEquals(TARGET_ID, f.dao.getUserProfile(USER_ID)?.coupleId)
+                assertEquals(TARGET_FOLDER, f.sessionStore.getSharedFolderPath())
+                assertEquals(1, f.dao.countAllNotes(TARGET_ID))
+                assertEquals(1, f.dao.countAllNotes(SOURCE_ID))
+                assertEquals(sourceBefore, f.dao.getCoupleSpace(SOURCE_ID))
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+    }
+
+    @Test
+    fun createNewPairWhenCurrentSpaceExistsEmitsErrorAndKeepsProfile() = runBlocking {
+        withFixture { f ->
+            seedSource(f, space(SOURCE_ID))
+            val profileBefore = f.dao.getUserProfile(USER_ID)
+
+            Dispatchers.setMain(UnconfinedTestDispatcher())
+            try {
+                val viewModel = CoupleViewModel(f.repository, USER_ID, f.context)
+                val toastMessages = mutableListOf<String>()
+                val screenStateJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                    viewModel.screenState.collect { }
+                }
+                val toastJob = launch(start = CoroutineStart.UNDISPATCHED) {
+                    viewModel.toastEvents.collect { toastMessages += it }
+                }
+                withTimeout(3_000) {
+                    while (viewModel.screenState.value !is CoupleScreenState.Ready) delay(10)
+                }
+
+                viewModel.createCoupleSpace(Partner.ULYASHA, SOURCE_FOLDER)
+
+                withTimeout(3_000) {
+                    while (toastMessages.isEmpty()) delay(10)
+                }
+                assertEquals(profileBefore, f.dao.getUserProfile(USER_ID))
+                assertTrue(
+                    toastMessages.last(),
+                    toastMessages.last().contains("уже есть пара"),
+                )
+                screenStateJob.cancel()
+                toastJob.cancel()
+            } finally {
+                Dispatchers.resetMain()
+            }
+        }
+    }
+
+    private suspend fun awaitTransferState(viewModel: CoupleViewModel): TransferOldDataUiState {
+        var state = viewModel.transferOldDataState.value
+        withTimeout(5_000) {
+            while (state.isRunning || state.status == TransferOldDataStatus.IDLE) {
+                delay(10)
+                state = viewModel.transferOldDataState.value
+            }
+        }
+        return state
     }
 
     private class Fixture(

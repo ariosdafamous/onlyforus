@@ -87,6 +87,8 @@ import com.example.data.WishlistItemDoc
 import com.example.data.gigachat.GigaChatKeyStore
 import com.example.data.yandex.YandexSessionStore
 import com.example.ui.auth.CoupleSetupScreen
+import com.example.ui.auth.OnboardingPairDiscoveryLoadingScreen
+import com.example.ui.auth.OnboardingPairDiscoveryScreen
 import com.example.ui.components.AddGameSheet
 import com.example.ui.components.AddIdeaSheet
 import com.example.ui.components.AddMemorySheet
@@ -95,17 +97,29 @@ import com.example.ui.components.AddSpecialDateSheet
 import com.example.ui.components.AddWishlistItemSheet
 import com.example.ui.components.AiGamesSheet
 import com.example.ui.components.AiIdeasSheet
+import com.example.ui.components.AppSettingsSheet
+import com.example.ui.components.AuthorSwitchSheet
 import com.example.ui.components.CompleteGameDialog
 import com.example.ui.components.HelpPingSheet
+import com.example.ui.components.InvitePartnerSheet
 import com.example.ui.components.MoodPickerSheet
-import com.example.ui.components.ProfileSwitcherSheet
+import com.example.ui.components.PairSettingsSheet
 import com.example.ui.components.SimpleDatePickerDialog
+import com.example.ui.components.TransferOldDataSheet
 import com.example.ui.screens.DatesMemoriesScreen
 import com.example.ui.screens.GamesScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.IdeasScreen
 import com.example.ui.screens.NotesScreen
 import com.example.ui.theme.ThemeStyle
+
+private enum class ProfileSheetPage {
+    AUTHOR,
+    PAIR,
+    INVITE,
+    TRANSFER,
+    APP,
+}
 
 private data class NavDestination(
     val tab: AppTab,
@@ -135,8 +149,15 @@ fun CoupleApp(
     val screenState by viewModel.screenState.collectAsStateWithLifecycle()
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val localDataInventory by viewModel.localDataInventory.collectAsStateWithLifecycle()
-    val pairMigrationState by viewModel.pairMigrationState.collectAsStateWithLifecycle()
+    val onboardingDiscovery by viewModel.onboardingPairDiscoveryState.collectAsStateWithLifecycle()
+    val needsSetup = screenState is CoupleScreenState.NeedsSetup
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    LaunchedEffect(viewModel, needsSetup) {
+        if (needsSetup) {
+            viewModel.startOnboardingPairDiscovery()
+        }
+    }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -169,7 +190,7 @@ fun CoupleApp(
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "Загружаем ваше пространство…",
+                        text = "Загружаем вашу пару…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -178,14 +199,41 @@ fun CoupleApp(
         }
 
         is CoupleScreenState.NeedsSetup -> {
-            CoupleSetupScreen(
-                isBusy = state.isBusy,
-                defaultFolderPath = viewModel.defaultFolderPath,
-                errorMessage = state.errorMessage,
-                onCreateCouple = viewModel::createCoupleSpace,
-                onJoinCouple = viewModel::joinCoupleSpace,
-                onSignOut = cancelAndSignOut,
-            )
+            when {
+                onboardingDiscovery.isInitialSearchPending -> {
+                    OnboardingPairDiscoveryLoadingScreen()
+                }
+
+                onboardingDiscovery.shouldShowPrompt -> {
+                    OnboardingPairDiscoveryScreen(
+                        pairs = onboardingDiscovery.availablePairs,
+                        isBusy = state.isBusy,
+                        errorMessage = state.errorMessage,
+                        onJoin = { pair, role ->
+                            viewModel.joinCoupleSpace(pair.code, role, pair.folderPath)
+                        },
+                        onNotNow = viewModel::dismissOnboardingPairPrompt,
+                        warningMessage = onboardingDiscovery.warningMessage,
+                        onRetry = viewModel::retryOnboardingPairDiscovery,
+                    )
+                }
+
+                else -> {
+                    CoupleSetupScreen(
+                        isBusy = state.isBusy,
+                        defaultFolderPath = viewModel.defaultFolderPath,
+                        errorMessage = state.errorMessage,
+                        onCreateCouple = viewModel::createCoupleSpace,
+                        onConfirmCreateCouple = viewModel::confirmCreateCoupleSpace,
+                        onJoinCouple = viewModel::joinCoupleSpace,
+                        onSignOut = cancelAndSignOut,
+                        discoveryErrorMessage = onboardingDiscovery.errorMessage,
+                        discoveryWarningMessage = onboardingDiscovery.warningMessage,
+                        onRetryDiscovery = viewModel::retryOnboardingPairDiscovery,
+                        hasDiscoveredPairs = onboardingDiscovery.availablePairs.isNotEmpty(),
+                    )
+                }
+            }
         }
 
         is CoupleScreenState.Error -> {
@@ -228,7 +276,6 @@ fun CoupleApp(
                 CoupleReadyScaffold(
                     uiState = state.data,
                     localDataInventory = localDataInventory,
-                    pairMigrationState = pairMigrationState,
                     syncStatus = syncStatus,
                     viewModel = viewModel,
                     sessionStore = sessionStore,
@@ -246,7 +293,6 @@ fun CoupleApp(
 private fun CoupleReadyScaffold(
     uiState: CoupleUiState,
     localDataInventory: CoupleDataInventory?,
-    pairMigrationState: PairMigrationUiState?,
     syncStatus: SyncStatus,
     viewModel: CoupleViewModel,
     sessionStore: YandexSessionStore,
@@ -256,7 +302,7 @@ private fun CoupleReadyScaffold(
     onCheckUpdates: () -> Unit,
 ) {
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
-    var showProfileSheet by remember { mutableStateOf(false) }
+    var activeProfileSheet by remember { mutableStateOf<ProfileSheetPage?>(null) }
     var showStartDatePicker by remember { mutableStateOf(false) }
     var moodEditingPartner by remember { mutableStateOf<Partner?>(null) }
     var showAddNoteSheet by remember { mutableStateOf(false) }
@@ -270,6 +316,9 @@ private fun CoupleReadyScaffold(
     var showAddDateSheet by remember { mutableStateOf(false) }
     var showAddMemorySheet by remember { mutableStateOf(false) }
     var showHelpPingSheet by remember { mutableStateOf(false) }
+    val transferOldDataState by viewModel.transferOldDataState.collectAsStateWithLifecycle()
+    val pairConnectionState by viewModel.pairConnectionState.collectAsStateWithLifecycle()
+    val joinPairState by viewModel.joinPairState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val homePhotoPicker = rememberLauncherForActivityResult(
@@ -302,6 +351,11 @@ private fun CoupleReadyScaffold(
                 message = uiState.couple.helpPingMessage,
                 errorDetails = uiState.couple.helpPingError,
             )
+        }
+    }
+    LaunchedEffect(activeProfileSheet, uiState.coupleId) {
+        if (activeProfileSheet == ProfileSheetPage.PAIR && uiState.coupleId.isNotBlank()) {
+            viewModel.checkPairConnection()
         }
     }
 
@@ -457,7 +511,7 @@ private fun CoupleReadyScaffold(
                                         ulyashaMood = MoodType.fromStored(uiState.couple.ulyashaMood),
                                     )
                                 },
-                                onSwitchProfileClick = { showProfileSheet = true },
+                                onSwitchProfileClick = { activeProfileSheet = ProfileSheetPage.AUTHOR },
                                 onPickStartDateClick = { showStartDatePicker = true },
                                 onMoodClick = { moodEditingPartner = it },
                                 onSendHugClick = { viewModel.sendHug() },
@@ -485,7 +539,7 @@ private fun CoupleReadyScaffold(
 
                             AppTab.NOTES -> NotesScreen(
                                 uiState = uiState,
-                                onSwitchProfileClick = { showProfileSheet = true },
+                                onSwitchProfileClick = { activeProfileSheet = ProfileSheetPage.AUTHOR },
                                 onSelectFilter = viewModel::setNoteFilter,
                                 onAddNoteClick = { showAddNoteSheet = true },
                                 onToggleFavorite = viewModel::toggleNoteFavorite,
@@ -494,7 +548,7 @@ private fun CoupleReadyScaffold(
 
                             AppTab.IDEAS -> IdeasScreen(
                                 uiState = uiState,
-                                onSwitchProfileClick = { showProfileSheet = true },
+                                onSwitchProfileClick = { activeProfileSheet = ProfileSheetPage.AUTHOR },
                                 onSelectSubTab = viewModel::setIdeasSubTab,
                                 onSelectWishlistOwner = viewModel::setWishlistOwner,
                                 onAddWishlistClick = { showAddWishlistSheet = true },
@@ -518,7 +572,7 @@ private fun CoupleReadyScaffold(
 
                             AppTab.GAMES -> GamesScreen(
                                 uiState = uiState,
-                                onSwitchProfileClick = { showProfileSheet = true },
+                                onSwitchProfileClick = { activeProfileSheet = ProfileSheetPage.AUTHOR },
                                 onSelectStatus = viewModel::setGamesStatusFilter,
                                 onToggleCoopOnly = viewModel::toggleGamesCoopOnly,
                                 onAddGameClick = { showAddGameSheet = true },
@@ -534,7 +588,7 @@ private fun CoupleReadyScaffold(
 
                             AppTab.DATES -> DatesMemoriesScreen(
                                 uiState = uiState,
-                                onSwitchProfileClick = { showProfileSheet = true },
+                                onSwitchProfileClick = { activeProfileSheet = ProfileSheetPage.AUTHOR },
                                 onSelectSubTab = viewModel::setDatesSubTab,
                                 onAddDateClick = { showAddDateSheet = true },
                                 onDeleteDate = viewModel::deleteSpecialDate,
@@ -548,46 +602,115 @@ private fun CoupleReadyScaffold(
         }
     }
 
-    if (showProfileSheet) {
-        ProfileSwitcherSheet(
+    when (activeProfileSheet) {
+        ProfileSheetPage.AUTHOR -> AuthorSwitchSheet(
+            activePartner = uiState.activePartner,
+            onSelectPartner = {
+                viewModel.setActivePartner(it)
+                activeProfileSheet = null
+            },
+            onOpenPairSettings = { activeProfileSheet = ProfileSheetPage.PAIR },
+            onOpenAppSettings = { activeProfileSheet = ProfileSheetPage.APP },
+            onDismiss = {
+                aiViewModel.dismissGigaChatMessage()
+                activeProfileSheet = null
+            },
+        )
+
+        ProfileSheetPage.PAIR -> PairSettingsSheet(
             coupleId = uiState.coupleId,
             localDataInventory = localDataInventory,
-            pairMigrationState = pairMigrationState,
             memberCount = uiState.memberCount,
+            memberUids = uiState.memberUids,
             activePartner = uiState.activePartner,
             lyovaAvatarKey = uiState.couple.lyovaAvatarKey,
             ulyashaAvatarKey = uiState.couple.ulyashaAvatarKey,
             startDateEpochDay = uiState.couple.startDateEpochDay,
             syncStatus = syncStatus,
-            gigaChatConfigState = gigaChatConfigState,
-            themeStyle = themeStyle,
-            onThemeStyleChange = onThemeStyleChange,
+            pairConnectionState = pairConnectionState,
+            joinState = joinPairState,
+            onCheckConnection = viewModel::checkPairConnection,
+            onClearJoinResult = viewModel::clearJoinPairResult,
             onSyncNow = viewModel::syncNow,
             onExportBackup = viewModel::exportBackup,
             onImportBackup = viewModel::restoreBackup,
             onUpdateFolderPath = viewModel::updateSharedFolderPath,
-            onSaveGigaChatKey = aiViewModel::saveGigaChatKey,
-            onClearGigaChatKey = aiViewModel::clearGigaChatKey,
-            onSelectPartner = {
-                viewModel.setActivePartner(it)
-                showProfileSheet = false
-            },
             onAvatarChange = viewModel::setPartnerAvatar,
             onPickStartDate = { showStartDatePicker = true },
+            onOpenInvite = { activeProfileSheet = ProfileSheetPage.INVITE },
+            onOpenTransfer = {
+                viewModel.resetTransferOldDataState()
+                activeProfileSheet = ProfileSheetPage.TRANSFER
+            },
+            onCreatePair = { role, folderPath ->
+                aiViewModel.dismissGigaChatMessage()
+                activeProfileSheet = null
+                viewModel.createCoupleSpace(role, folderPath)
+            },
+            onJoinPair = { code, role, folderPath ->
+                aiViewModel.dismissGigaChatMessage()
+                viewModel.joinCoupleSpace(code, role, folderPath)
+            },
+            onInspectLocalData = viewModel::inspectLocalData,
+            onBack = {
+                viewModel.clearJoinPairResult()
+                activeProfileSheet = ProfileSheetPage.AUTHOR
+            },
+            onDismiss = {
+                viewModel.clearJoinPairResult()
+                aiViewModel.dismissGigaChatMessage()
+                activeProfileSheet = null
+            },
+        )
+
+        ProfileSheetPage.INVITE -> InvitePartnerSheet(
+            coupleId = uiState.coupleId,
+            sharedFolderPath = syncStatus.sharedFolderPath,
             onCodeCopied = {
                 viewModel.notifyCodeCopied()
             },
-            onCreatePair = viewModel::createCoupleSpace,
-            onJoinPair = viewModel::joinCoupleSpace,
-            onInspectLocalData = viewModel::inspectLocalData,
-            onStartSpaceMigration = viewModel::startSpaceMigration,
-            onSignOut = onSignOut,
-            onCheckUpdates = onCheckUpdates,
+            onBack = { activeProfileSheet = ProfileSheetPage.PAIR },
             onDismiss = {
                 aiViewModel.dismissGigaChatMessage()
-                showProfileSheet = false
+                activeProfileSheet = null
             },
         )
+
+        ProfileSheetPage.TRANSFER -> TransferOldDataSheet(
+            sourceCoupleId = uiState.coupleId,
+            state = transferOldDataState,
+            onConfirmTransfer = { targetCode ->
+                viewModel.startTransferOldData(
+                    sourceCoupleId = uiState.coupleId,
+                    targetCoupleId = targetCode,
+                    role = uiState.activePartner,
+                    folderPath = syncStatus.sharedFolderPath,
+                    confirmed = true,
+                )
+            },
+            onBack = { activeProfileSheet = ProfileSheetPage.PAIR },
+            onDismiss = {
+                aiViewModel.dismissGigaChatMessage()
+                activeProfileSheet = null
+            },
+        )
+
+        ProfileSheetPage.APP -> AppSettingsSheet(
+            gigaChatConfigState = gigaChatConfigState,
+            themeStyle = themeStyle,
+            onThemeStyleChange = onThemeStyleChange,
+            onSaveGigaChatKey = aiViewModel::saveGigaChatKey,
+            onClearGigaChatKey = aiViewModel::clearGigaChatKey,
+            onSignOut = onSignOut,
+            onCheckUpdates = onCheckUpdates,
+            onBack = { activeProfileSheet = ProfileSheetPage.AUTHOR },
+            onDismiss = {
+                aiViewModel.dismissGigaChatMessage()
+                activeProfileSheet = null
+            },
+        )
+
+        null -> Unit
     }
 
     if (showStartDatePicker) {

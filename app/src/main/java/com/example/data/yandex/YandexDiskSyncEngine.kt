@@ -3,9 +3,15 @@ package com.example.data.yandex
 import android.content.Context
 import android.util.Log
 import com.example.data.OperationType
+import com.example.data.CoupleDiscoveryException
+import com.example.data.CoupleDiscoveryOutcome
+import com.example.data.DiscoveredCoupleSpace
+import com.example.data.DiscoveryIssue
 import com.example.data.HugCounterState
+import com.example.data.friendlyDiscoveryError
 import com.example.data.PartnerAvatars
 import com.example.data.friendlyNetworkError
+import com.example.data.primaryDiscoveryIssue
 import com.example.data.local.CoupleSpaceEntity
 import com.example.data.local.DateIdeaEntity
 import com.example.data.local.GameEntity
@@ -78,13 +84,12 @@ class YandexDiskSyncEngine(
                     }
                 }
                 check(initialSnapshot != null) {
-                    "Не удалось найти общую папку OnlyForUs с кодом этой пары. " +
-                        "Диагностика API: $lastFolderDiscoveryDiagnostic"
+                    "Не удалось найти данные пары. Проверьте доступ к общей папке и повторите попытку."
                 }
                 currentStep = "verifyCoupleSnapshot"
                 val initialJson = JSONObject(initialSnapshot)
                 check(initialJson.optString("id").equals(coupleId, ignoreCase = true)) {
-                    "В выбранной общей папке находится другое пространство OnlyForUs. Синхронизация остановлена."
+                    "В выбранной папке находится другая пара. Синхронизация остановлена."
                 }
                 val changesDir = "$root/changes"
                 val mediaDir = "$root/media"
@@ -287,16 +292,164 @@ class YandexDiskSyncEngine(
                 if (!exists) return@withContext Result.success(false)
                 if (rawSnapshot == null) {
                     return@withContext Result.failure(
-                        IllegalStateException("В папке нет couple.json. Выберите принятую общую папку OnlyForUs."),
+                        IllegalStateException("В выбранной папке нет данных пары. Выберите общую папку с данными пары."),
                     )
                 }
                 Result.failure(
-                    IllegalStateException("В этой папке нет пространства с кодом текущей пары."),
+                    IllegalStateException("В этой папке нет пары с таким кодом."),
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Result.failure(Exception(friendlyNetworkError(e), e))
+            }
+        }
+
+    /**
+     * Read-only discovery of every couple space visible to the current Yandex
+     * account. Only couple.json snapshots are inspected; no folders are created,
+     * no session path is changed and no local data is written.
+     */
+    suspend fun discoverAccessibleCoupleSpaces(): Result<List<DiscoveredCoupleSpace>> =
+        discoverAccessibleCoupleSpacesDetailed().map { it.spaces }
+
+    suspend fun discoverAccessibleCoupleSpacesDetailed(): Result<CoupleDiscoveryOutcome> =
+        withContext(Dispatchers.IO) {
+            val diagnostics = mutableListOf<String>()
+            val issues = mutableListOf<DiscoveryIssue>()
+            val candidates = linkedSetOf(
+                YandexSessionStore.normalizeDiskFolderPath(sessionStore.getSharedFolderPath()),
+                "disk:/onlyforuscloud",
+                "disk:/onlyforus/onlyforuscloud",
+            )
+            val spacesByCode = linkedMapOf<String, DiscoveredCoupleSpace>()
+            val inspected = mutableSetOf<String>()
+
+            fun recordIssue(path: String, error: Exception) {
+                val apiError = error as? com.example.data.SyncApiException
+                val detail = if (apiError != null) {
+                    "HTTP ${apiError.httpCode} (${apiError.errorCode ?: "unknown"}): ${apiError.message}"
+                } else {
+                    "${error.javaClass.simpleName}: ${error.message.orEmpty()}".trim()
+                }
+                val issue = DiscoveryIssue(
+                    path = path,
+                    httpCode = apiError?.httpCode,
+                    errorCode = apiError?.errorCode,
+                    diagnostic = "$path: $detail",
+                )
+                issues += issue
+                diagnostics += issue.diagnostic
+            }
+
+            suspend fun inspectCandidate(candidate: String) {
+                if (!inspected.add(candidate)) return
+                try {
+                    val exists = diskClient.folderExists(candidate)
+                    if (!exists) {
+                        diagnostics += "$candidate: папка не найдена (404)"
+                        return
+                    }
+                    val snapshot = diskClient.downloadText("$candidate/couple.json")
+                    if (snapshot == null) {
+                        diagnostics += "$candidate: couple.json не найден (404)"
+                        return
+                    }
+                    val json = runCatching { JSONObject(snapshot) }.getOrNull()
+                    if (json == null) {
+                        diagnostics += "$candidate: couple.json повреждён"
+                        return
+                    }
+                    val code = json.optString("id").trim().uppercase()
+                    if (!code.matches(COUPLE_CODE_REGEX)) {
+                        diagnostics += "$candidate: id не похож на код пары"
+                        return
+                    }
+                    val ownerUid = json.optString("ownerUid").trim().takeIf { it.isNotBlank() }
+                    val members = buildList {
+                        json.optJSONArray("memberUids")?.let { arr ->
+                            for (i in 0 until arr.length()) {
+                                arr.optString(i).trim().takeIf { it.isNotBlank() }?.let(::add)
+                            }
+                        }
+                    }.distinct()
+                    if (!spacesByCode.containsKey(code)) {
+                        spacesByCode[code] = DiscoveredCoupleSpace(
+                            code = code,
+                            folderPath = candidate,
+                            ownerUid = ownerUid,
+                            memberUids = members,
+                        )
+                    }
+                    diagnostics += "$candidate: couple.json прочитан, ID $code"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    recordIssue(candidate, e)
+                }
+            }
+
+            suspend fun inspectPendingCandidates() {
+                candidates.toList().forEach { candidate -> inspectCandidate(candidate) }
+            }
+
+            inspectPendingCandidates()
+            try {
+                val rootItems = diskClient.listFiles("disk:/")
+                val directories = rootItems.filter { it.type == "dir" }
+                diagnostics += "корень disk:/ доступен, папок: ${directories.size}"
+                directories.forEach { item ->
+                    val rootCandidate = YandexSessionStore.normalizeDiskFolderPath(item.path)
+                    candidates.add(rootCandidate)
+                    diagnostics += "корень: ${item.name} (${item.path})"
+                    try {
+                        val children = diskClient.listFiles(item.path)
+                        diagnostics += "${item.path}: вложенных элементов ${children.size}"
+                        children.filter { it.type == "dir" }.forEach { child ->
+                            candidates.add(YandexSessionStore.normalizeDiskFolderPath(child.path))
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        recordIssue(item.path, e)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                recordIssue("disk:/", e)
+            }
+            inspectPendingCandidates()
+
+            val spaces = spacesByCode.values.toList()
+            lastFolderDiscoveryDiagnostic = if (issues.isEmpty()) {
+                "найдено пространств: ${spaces.size}; проверено папок: ${inspected.size}"
+            } else {
+                "найдено пространств: ${spaces.size}; ошибок API: ${issues.size}; " +
+                    diagnostics.take(12).joinToString("; ")
+            }
+            Log.w(TAG, "Couple-space discovery: $lastFolderDiscoveryDiagnostic")
+
+            when {
+                spaces.isNotEmpty() -> Result.success(
+                    CoupleDiscoveryOutcome(
+                        spaces = spaces,
+                        issues = issues.toList(),
+                    ),
+                )
+                issues.isNotEmpty() -> {
+                    val primary = primaryDiscoveryIssue(issues.toList()) ?: issues.first()
+                    Result.failure(
+                        CoupleDiscoveryException(
+                            httpCode = primary.httpCode,
+                            errorCode = primary.errorCode,
+                            diagnostic = issues.joinToString("; ") { it.diagnostic },
+                            message = friendlyDiscoveryError(primary.httpCode),
+                            issues = issues.toList(),
+                        ),
+                    )
+                }
+                else -> Result.success(CoupleDiscoveryOutcome())
             }
         }
 
@@ -406,11 +559,11 @@ class YandexDiskSyncEngine(
                 if (existingSnapshot != null) {
                     val existingId = runCatching { JSONObject(existingSnapshot).optString("id") }.getOrNull()
                     check(existingId.equals(couple.id, ignoreCase = true)) {
-                        "В выбранной папке уже находится другое пространство OnlyForUs."
+                        "В выбранной папке уже есть другая пара."
                     }
                 } else {
                     check(diskClient.listFiles(root).isEmpty()) {
-                        "Выбранная папка не пустая и в ней нет пространства OnlyForUs. Выберите отдельную пустую папку."
+                        "В выбранной папке уже есть другие файлы. Выберите пустую папку или папку с вашей парой."
                     }
                     diskClient.uploadText(coupleFile, serializeCoupleSnapshot(couple))
                 }
@@ -877,6 +1030,7 @@ class YandexDiskSyncEngine(
         const val ENTITY_MEMORY = "MEMORY"
         const val ENTITY_WISHLIST = "WISHLIST"
         const val ENTITY_GAME = "GAME"
+        private val COUPLE_CODE_REGEX = Regex("^[A-Z0-9]{6,16}$")
         private val SUPPORTED_ENTITY_TYPES = setOf(
             ENTITY_COUPLE,
             ENTITY_HUG,
