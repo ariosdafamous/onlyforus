@@ -20,6 +20,14 @@ class CoupleSyncWorkerTest {
     }
 
     @Test
+    fun staleWorkerIsSkipsWorkForReplacedPairAndKeepsMatchingWorkAlive() {
+        assertTrue(CoupleSyncWorker.isStaleCoupleWork("NEWSPACE", "OLDSPACE"))
+        assertTrue(CoupleSyncWorker.isStaleCoupleWork(null, "OLDSPACE"))
+        assertTrue(CoupleSyncWorker.isStaleCoupleWork("  ", "OLDSPACE"))
+        assertFalse(CoupleSyncWorker.isStaleCoupleWork("OLDSPACE", "OLDSPACE"))
+    }
+
+    @Test
     fun permanentFailureIsDetectedThroughWrappedCause() {
         val wrapped = IllegalStateException("sync failed", SyncApiException(401, "expired"))
         assertTrue(CoupleSyncWorker.isPermanentSyncFailure(wrapped))

@@ -19,6 +19,7 @@ import com.example.data.GameDoc
 import com.example.data.GamePlatform
 import com.example.data.GameStatus
 import com.example.data.IdeaCategory
+import com.example.data.JoinCoupleOutcome
 import com.example.data.LoveNoteDoc
 import com.example.data.MemoryDoc
 import com.example.data.MoodType
@@ -270,6 +271,14 @@ class CoupleViewModel(
     private var pairConnectionCheckJob: Job? = null
     private val _joinPairState = MutableStateFlow(JoinPairUiState())
     val joinPairState: StateFlow<JoinPairUiState> = _joinPairState.asStateFlow()
+    private var pendingJoinReplacement: PendingJoinReplacement? = null
+
+    private data class PendingJoinReplacement(
+        val code: String,
+        val role: Partner,
+        val folderPath: String,
+        val existingCoupleId: String,
+    )
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
@@ -760,10 +769,43 @@ class CoupleViewModel(
 
     fun clearJoinPairResult() {
         if (_joinPairState.value.isJoining) return
+        pendingJoinReplacement = null
         _joinPairState.value = JoinPairUiState()
     }
 
     fun joinCoupleSpace(code: String, role: Partner, folderPath: String) {
+        pendingJoinReplacement = null
+        launchJoinCoupleSpace(
+            code = code,
+            role = role,
+            folderPath = folderPath,
+            confirmedExistingCoupleId = null,
+        )
+    }
+
+    fun confirmJoinCoupleReplacement() {
+        val pending = pendingJoinReplacement ?: return
+        pendingJoinReplacement = null
+        launchJoinCoupleSpace(
+            code = pending.code,
+            role = pending.role,
+            folderPath = pending.folderPath,
+            confirmedExistingCoupleId = pending.existingCoupleId,
+        )
+    }
+
+    fun cancelJoinCoupleReplacement() {
+        pendingJoinReplacement = null
+        if (_joinPairState.value.isJoining) return
+        _joinPairState.value = JoinPairUiState()
+    }
+
+    private fun launchJoinCoupleSpace(
+        code: String,
+        role: Partner,
+        folderPath: String,
+        confirmedExistingCoupleId: String?,
+    ) {
         if (_joinPairState.value.isJoining || setupState.value.isBusy) return
         _joinPairState.value = JoinPairUiState(
             isJoining = true,
@@ -772,8 +814,16 @@ class CoupleViewModel(
         viewModelScope.launch {
             setupState.value = SetupBusyState(isBusy = true, errorMessage = null)
             try {
-                repository.joinCoupleSpace(code, role, folderPath)
-                    .onSuccess { resolvedId ->
+                when (
+                    val outcome = repository.joinCoupleSpaceWithConfirmation(
+                        rawCode = code,
+                        role = role,
+                        folderPath = folderPath,
+                        confirmedExistingCoupleId = confirmedExistingCoupleId,
+                    )
+                ) {
+                    is JoinCoupleOutcome.Success -> {
+                        pendingJoinReplacement = null
                         setupState.value = SetupBusyState()
                         _onboardingPairDiscoveryState.value = OnboardingPairDiscoveryUiState()
                         _pairConnectionState.value = PairConnectionUiState()
@@ -781,14 +831,34 @@ class CoupleViewModel(
                             isJoining = false,
                             isSuccess = true,
                             message = "Вы присоединились к паре.",
-                            coupleId = resolvedId,
+                            coupleId = outcome.coupleId,
                         )
                         _toastEvents.tryEmit("Вы успешно подключились к паре!")
                     }
-                    .onFailure { error ->
-                        if (error is CancellationException) throw error
-                        val message = error.localizedMessage
-                            ?: "Не удалось подключиться к паре. Проверьте код приглашения и доступ к общей папке."
+
+                    is JoinCoupleOutcome.ReplacementRequired -> {
+                        pendingJoinReplacement = PendingJoinReplacement(
+                            code = code,
+                            role = role,
+                            folderPath = folderPath,
+                            existingCoupleId = outcome.existingCoupleId,
+                        )
+                        setupState.value = SetupBusyState()
+                        _joinPairState.value = JoinPairUiState(
+                            isJoining = false,
+                            isSuccess = null,
+                            message = "Найдена старая локальная пара. Подтвердите замену, чтобы присоединиться к новой паре.",
+                            replacementPrompt = JoinReplacementPrompt(
+                                existingCoupleId = outcome.existingCoupleId,
+                                targetCoupleId = outcome.targetCoupleId,
+                            ),
+                        )
+                    }
+
+                    is JoinCoupleOutcome.Failure -> {
+                        val message = outcome.message.ifBlank {
+                            "Не удалось подключиться к паре. Проверьте код приглашения и доступ к общей папке."
+                        }
                         setupState.value = SetupBusyState(isBusy = false, errorMessage = message)
                         _joinPairState.value = JoinPairUiState(
                             isJoining = false,
@@ -797,7 +867,9 @@ class CoupleViewModel(
                         )
                         if (currentReady != null) _toastEvents.tryEmit(message)
                     }
+                }
             } catch (e: CancellationException) {
+                pendingJoinReplacement = null
                 _joinPairState.value = JoinPairUiState(
                     isJoining = false,
                     isSuccess = false,

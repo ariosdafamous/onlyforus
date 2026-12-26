@@ -166,6 +166,18 @@ data class GameDoc(
     val deletedAt: Long? = null,
 )
 
+sealed interface JoinCoupleOutcome {
+    data class Success(val coupleId: String) : JoinCoupleOutcome
+    data class ReplacementRequired(
+        val existingCoupleId: String,
+        val targetCoupleId: String,
+    ) : JoinCoupleOutcome
+    data class Failure(
+        val message: String,
+        val cause: Throwable? = null,
+    ) : JoinCoupleOutcome
+}
+
 enum class PairConnectionFailure {
     NONE,
     NO_FOLDER_ACCESS,

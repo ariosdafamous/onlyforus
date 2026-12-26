@@ -57,6 +57,8 @@ class CoupleRepository(
         YandexDiskSyncEngine(appContext, dao, diskClient, sessionStore),
     private val backgroundSyncEnqueuer: (String) -> Unit =
         { CoupleSyncScheduler.enqueue(appContext, it) },
+    private val backgroundSyncCanceller: (String) -> Unit =
+        { CoupleSyncScheduler.cancel(appContext, it) },
 ) {
     private val backupManager = CoupleBackupManager(appContext, database)
     private val secureRandom = SecureRandom()
@@ -113,7 +115,7 @@ class CoupleRepository(
     }
 
     fun cancelBackgroundSync(coupleId: String) {
-        CoupleSyncScheduler.cancel(appContext, coupleId)
+        backgroundSyncCanceller(coupleId)
     }
 
     suspend fun exportBackup(uri: Uri): Result<Unit> = backupManager.exportTo(uri)
@@ -639,12 +641,50 @@ class CoupleRepository(
         }
     }
 
-    suspend fun joinCoupleSpace(rawCode: String, role: Partner, folderPath: String): Result<String> {
+    suspend fun joinCoupleSpace(rawCode: String, role: Partner, folderPath: String): Result<String> =
+        when (
+            val outcome = joinCoupleSpaceWithConfirmation(
+                rawCode = rawCode,
+                role = role,
+                folderPath = folderPath,
+                confirmedExistingCoupleId = null,
+            )
+        ) {
+            is JoinCoupleOutcome.Success -> Result.success(outcome.coupleId)
+            is JoinCoupleOutcome.ReplacementRequired -> Result.failure(
+                IllegalStateException(
+                    "У вас уже есть пара. Сначала перенесите её данные, затем подключайтесь к другой паре.",
+                ),
+            )
+            is JoinCoupleOutcome.Failure -> Result.failure(
+                outcome.cause ?: IllegalStateException(outcome.message),
+            )
+        }
+
+    /**
+     * Validates the invite code and the target couple's cloud folder before touching
+     * local data. If another local pair is present, returns [JoinCoupleOutcome.ReplacementRequired]
+     * without modifying Room, the session folder, or scheduled work. A repeated call with
+     * [confirmedExistingCoupleId] atomically removes only that old local pair and switches
+     * the profile; no local data is merged and no cloud folder is modified.
+     */
+    suspend fun joinCoupleSpaceWithConfirmation(
+        rawCode: String,
+        role: Partner,
+        folderPath: String,
+        confirmedExistingCoupleId: String? = null,
+    ): JoinCoupleOutcome {
         val code = rawCode.trim().uppercase()
         if (!code.matches(Regex("^[A-Z0-9]{6,16}$"))) {
-            return Result.failure(IllegalArgumentException("Код приглашения должен состоять из 6–16 латинских букв и цифр"))
+            val message = "Код приглашения должен состоять из 6–16 латинских букв и цифр"
+            return JoinCoupleOutcome.Failure(message, IllegalArgumentException(message))
         }
-        val existingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
+        val existingProfile = dao.getUserProfile(currentUserId)
+        val existingCoupleId = existingProfile?.coupleId?.takeIf { it.isNotBlank() }
+        if (confirmedExistingCoupleId != null && confirmedExistingCoupleId != existingCoupleId) {
+            val message = "Локальная запись пары изменилась. Повторите присоединение."
+            return JoinCoupleOutcome.Failure(message, IllegalStateException(message))
+        }
         val requestedFolder = runCatching {
             YandexSessionStore.normalizeDiskFolderPath(folderPath)
         }.getOrNull()
@@ -654,25 +694,23 @@ class CoupleRepository(
             isConfirmedCompletedMigrationTarget(code, existingCoupleId)
         if (
             existingCoupleId != null &&
+            existingCoupleId.equals(code, ignoreCase = true) &&
             !switchingToMigratedTarget &&
             (
-                !existingCoupleId.equals(code, ignoreCase = true) ||
-                    requestedFolder == null ||
+                requestedFolder == null ||
                     !requestedFolder.equals(currentFolder, ignoreCase = true)
                 )
         ) {
-            return Result.failure(
-                IllegalStateException(
-                    "У вас уже есть пара. Сначала перенесите её данные, затем подключайтесь к другой паре.",
-                ),
-            )
+            val message =
+                "У вас уже есть пара. Сначала перенесите её данные, затем подключайтесь к другой паре."
+            return JoinCoupleOutcome.Failure(message, IllegalStateException(message))
         }
         return try {
             val now = System.currentTimeMillis()
             var normalizedFolder = requestedFolder ?: YandexSessionStore.normalizeDiskFolderPath(folderPath)
 
-            // Yandex mounts an accepted shared folder into each account independently.
-            // Try the entered path first, then locate the folder by the invite code.
+            // Read-only cloud check first: no local deletion or session change may happen
+            // until the folder and the target couple.json are validated.
             var remoteCoupleRaw = if (diskClient.folderExists(normalizedFolder)) {
                 diskClient.downloadText("$normalizedFolder/couple.json")
             } else {
@@ -692,34 +730,51 @@ class CoupleRepository(
             }
 
             if (remoteCoupleRaw == null) {
-                return Result.failure(
-                    IllegalStateException(
-                        "Не удалось подключиться к паре. Проверьте код приглашения и убедитесь, что доступ к общей папке уже открыт.",
-                    ),
-                )
+                val message =
+                    "Не удалось подключиться к паре. Проверьте код приглашения и убедитесь, что доступ к общей папке уже открыт."
+                return JoinCoupleOutcome.Failure(message, IllegalStateException(message))
             }
             val remoteJson = parsedRemoteJson
-                ?: return Result.failure(IllegalStateException("Не удалось прочитать данные пары. Попробуйте ещё раз."))
+                ?: return JoinCoupleOutcome.Failure(
+                    "Не удалось прочитать данные пары. Попробуйте ещё раз.",
+                    IllegalStateException("Не удалось прочитать данные пары. Попробуйте ещё раз."),
+                )
             val resolvedCoupleId = discoveredCoupleId
-                ?: return Result.failure(IllegalStateException("В общей папке не найден код приглашения."))
+                ?: return JoinCoupleOutcome.Failure(
+                    "В общей папке не найден код приглашения.",
+                    IllegalStateException("В общей папке не найден код приглашения."),
+                )
             if (!resolvedCoupleId.equals(code, ignoreCase = true)) {
-                return Result.failure(
-                    IllegalStateException(
-                        "Код приглашения не подходит к найденной паре. Проверьте код.",
-                    ),
+                val message = "Код приглашения не подходит к найденной паре. Проверьте код."
+                return JoinCoupleOutcome.Failure(message, IllegalStateException(message))
+            }
+
+            // Re-read the profile after the network calls so a concurrent switch cannot
+            // be overwritten by a stale confirmation.
+            val latestExistingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
+            if (latestExistingCoupleId != existingCoupleId) {
+                val message = "Локальная запись пары изменилась. Повторите присоединение."
+                return JoinCoupleOutcome.Failure(message, IllegalStateException(message))
+            }
+
+            val needsReplacement = existingCoupleId != null &&
+                !existingCoupleId.equals(resolvedCoupleId, ignoreCase = true)
+            val migrationAllowed = needsReplacement &&
+                isConfirmedCompletedMigrationTarget(resolvedCoupleId, existingCoupleId)
+            val replacementConfirmed = needsReplacement &&
+                confirmedExistingCoupleId == existingCoupleId
+            if (needsReplacement && !migrationAllowed && !replacementConfirmed) {
+                return JoinCoupleOutcome.ReplacementRequired(
+                    existingCoupleId = existingCoupleId,
+                    targetCoupleId = resolvedCoupleId,
                 )
             }
-            if (
-                existingCoupleId != null &&
-                !existingCoupleId.equals(resolvedCoupleId, ignoreCase = true) &&
-                !isConfirmedCompletedMigrationTarget(resolvedCoupleId, existingCoupleId)
-            ) {
-                return Result.failure(
-                    IllegalStateException(
-                        "У вас уже есть пара. Сначала перенесите её данные, затем подключайтесь к другой паре.",
-                    ),
-                )
+            val replacingOldCoupleId = if (needsReplacement && replacementConfirmed) {
+                existingCoupleId
+            } else {
+                null
             }
+
             val existingLocal = dao.getCoupleSpace(resolvedCoupleId)
             val members = buildSet {
                 existingLocal?.memberUidsCsv?.split(",")?.filter { it.isNotBlank() }?.let(::addAll)
@@ -756,31 +811,51 @@ class CoupleRepository(
                 revision = (existingLocal?.revision ?: remoteJson?.optLong("revision", 0L) ?: 0L) + 1L,
             )
 
+            // Stop queued/running work for the old pair before switching the profile.
+            // CoupleSyncWorker also re-checks the active profile coupleId before syncing.
+            replacingOldCoupleId?.let(::cancelBackgroundSync)
+
             database.withTransaction {
+                val profileNow = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
+                if (profileNow != existingCoupleId) {
+                    throw IllegalStateException("Локальная запись пары изменилась. Повторите присоединение.")
+                }
+                if (replacingOldCoupleId != null) {
+                    dao.deletePendingOpsForCouple(replacingOldCoupleId)
+                    dao.deleteMigrationJournalForCouple(replacingOldCoupleId)
+                    dao.deleteNotesForCouple(replacingOldCoupleId)
+                    dao.deleteIdeasForCouple(replacingOldCoupleId)
+                    dao.deleteSpecialDatesForCouple(replacingOldCoupleId)
+                    dao.deleteMemoriesForCouple(replacingOldCoupleId)
+                    dao.deleteWishlistForCouple(replacingOldCoupleId)
+                    dao.deleteGamesForCouple(replacingOldCoupleId)
+                    dao.deleteCoupleSpaceById(replacingOldCoupleId)
+                }
                 dao.upsertCoupleSpace(coupleEntity)
                 dao.upsertUserProfile(
-                UserProfileEntity(
-                    userId = currentUserId,
-                    role = role.name,
-                    coupleId = resolvedCoupleId,
-                    displayName = role.displayName,
-                    createdAt = now,
-                    updatedAt = now,
+                    UserProfileEntity(
+                        userId = currentUserId,
+                        role = role.name,
+                        coupleId = resolvedCoupleId,
+                        displayName = role.displayName,
+                        createdAt = existingProfile?.createdAt ?: now,
+                        updatedAt = now,
                     ),
                 )
                 enqueueCoupleEvent(resolvedCoupleId, coupleEntity)
             }
-            // Keep the previous session path until the invite and local transaction
-            // have both been validated and committed.
+            // Commit the session folder only after cloud validation and the atomic
+            // Room switch both succeed. Failed replacement keeps the old profile intact.
             withContext(Dispatchers.IO) { sessionStore.setSharedFolderPath(normalizedFolder) }
             enqueueBackgroundSync(resolvedCoupleId)
             syncNow(resolvedCoupleId)
-            Result.success(resolvedCoupleId)
+            JoinCoupleOutcome.Success(resolvedCoupleId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logAppError(TAG, OperationType.UPDATE, "join:$code", e)
-            Result.failure(Exception(friendlyNetworkError(e), e))
+            val message = friendlyNetworkError(e)
+            JoinCoupleOutcome.Failure(message, Exception(message, e))
         }
     }
 

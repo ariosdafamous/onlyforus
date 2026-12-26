@@ -113,6 +113,8 @@ fun PairSettingsSheet(
     joinState: JoinPairUiState = JoinPairUiState(),
     onCheckConnection: () -> Unit = {},
     onClearJoinResult: () -> Unit = {},
+    onConfirmJoinReplacement: () -> Unit = {},
+    onCancelJoinReplacement: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboardManager = LocalClipboardManager.current
@@ -695,6 +697,37 @@ fun PairSettingsSheet(
         }
 
         null -> Unit
+    }
+
+    joinState.replacementPrompt?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = onCancelJoinReplacement,
+            title = { Text("Заменить старую пару?") },
+            text = {
+                Text(
+                    "На этом устройстве сохранена старая пара ${prompt.existingCoupleId}. " +
+                        "Чтобы присоединиться к паре ${prompt.targetCoupleId}, будут удалены только " +
+                        "локальные данные старой пары. Облачная папка старой пары не изменится. " +
+                        "Перенос данных не выполняется.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = onConfirmJoinReplacement,
+                    modifier = Modifier.testTag("confirm_replace_local_pair_button"),
+                ) {
+                    Text("Заменить и присоединиться")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onCancelJoinReplacement,
+                    modifier = Modifier.testTag("cancel_replace_local_pair_button"),
+                ) {
+                    Text("Отмена")
+                }
+            },
+        )
     }
 
     restoreBackupUri?.let { uri ->

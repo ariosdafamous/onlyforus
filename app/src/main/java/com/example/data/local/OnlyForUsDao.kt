@@ -40,6 +40,9 @@ interface OnlyForUsDao {
     @Query("UPDATE couple_spaces SET homePhotoLocalPath = :localPath WHERE id = :coupleId")
     suspend fun updateHomePhotoLocalPath(coupleId: String, localPath: String?)
 
+    @Query("DELETE FROM couple_spaces WHERE id = :coupleId")
+    suspend fun deleteCoupleSpaceById(coupleId: String): Int
+
     @Transaction
     suspend fun applyRemoteHug(entity: CoupleSpaceEntity, event: ProcessedEventEntity) {
         upsertCoupleSpace(entity)
@@ -56,6 +59,9 @@ interface OnlyForUsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertNote(entity: LoveNoteEntity)
 
+    @Query("DELETE FROM love_notes WHERE coupleId = :coupleId")
+    suspend fun deleteNotesForCouple(coupleId: String): Int
+
     // --- Ideas ---
     @Query("SELECT * FROM date_ideas WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY done ASC, favorite DESC, createdAt DESC")
     fun observeIdeas(coupleId: String): Flow<List<DateIdeaEntity>>
@@ -66,6 +72,9 @@ interface OnlyForUsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertIdea(entity: DateIdeaEntity)
 
+    @Query("DELETE FROM date_ideas WHERE coupleId = :coupleId")
+    suspend fun deleteIdeasForCouple(coupleId: String): Int
+
     // --- Special Dates ---
     @Query("SELECT * FROM special_dates WHERE coupleId = :coupleId AND deletedAt IS NULL")
     fun observeSpecialDates(coupleId: String): Flow<List<SpecialDateEntity>>
@@ -75,6 +84,9 @@ interface OnlyForUsDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSpecialDate(entity: SpecialDateEntity)
+
+    @Query("DELETE FROM special_dates WHERE coupleId = :coupleId")
+    suspend fun deleteSpecialDatesForCouple(coupleId: String): Int
 
     // --- Memories ---
     @Query("SELECT * FROM memories WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY epochDay DESC, createdAt DESC")
@@ -92,6 +104,9 @@ interface OnlyForUsDao {
     @Query("UPDATE memories SET localPhotoPath = :localPath WHERE id = :id")
     suspend fun updateMemoryLocalPhoto(id: String, localPath: String?)
 
+    @Query("DELETE FROM memories WHERE coupleId = :coupleId")
+    suspend fun deleteMemoriesForCouple(coupleId: String): Int
+
     // --- Wishlist ---
     @Query("SELECT * FROM wishlist_items WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY purchased ASC, createdAt DESC")
     fun observeWishlistItems(coupleId: String): Flow<List<WishlistItemEntity>>
@@ -102,6 +117,9 @@ interface OnlyForUsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWishlistItem(entity: WishlistItemEntity)
 
+    @Query("DELETE FROM wishlist_items WHERE coupleId = :coupleId")
+    suspend fun deleteWishlistForCouple(coupleId: String): Int
+
     // --- Games ---
     @Query("SELECT * FROM games WHERE coupleId = :coupleId AND deletedAt IS NULL ORDER BY status DESC, rating DESC, createdAt DESC")
     fun observeGames(coupleId: String): Flow<List<GameEntity>>
@@ -111,6 +129,9 @@ interface OnlyForUsDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertGame(entity: GameEntity)
+
+    @Query("DELETE FROM games WHERE coupleId = :coupleId")
+    suspend fun deleteGamesForCouple(coupleId: String): Int
 
     // --- Migration inventory (includes soft-deleted rows) ---
     @Query("SELECT COUNT(*) FROM love_notes WHERE coupleId = :coupleId")
@@ -166,6 +187,12 @@ interface OnlyForUsDao {
 
     @Query("UPDATE pending_sync_ops SET retryCount = retryCount + 1 WHERE opId = :opId")
     suspend fun incrementRetry(opId: String)
+
+    @Query("DELETE FROM pending_sync_ops WHERE coupleId = :coupleId")
+    suspend fun deletePendingOpsForCouple(coupleId: String): Int
+
+    @Query("DELETE FROM pair_migration_journal WHERE sourceCoupleId = :coupleId OR targetCoupleId = :coupleId")
+    suspend fun deleteMigrationJournalForCouple(coupleId: String): Int
 
     // --- Processed Events (idempotent replay & hug deduplication) ---
     @Query("SELECT EXISTS(SELECT 1 FROM processed_events WHERE eventId = :eventId)")

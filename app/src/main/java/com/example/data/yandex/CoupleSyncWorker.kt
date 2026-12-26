@@ -34,6 +34,12 @@ class CoupleSyncWorker(
         // Keep periodic work alive while the user reconnects Yandex.
         val session = sessionStore.getSession() ?: return Result.success()
         val dao = OnlyForUsDatabase.getInstance(applicationContext).dao()
+        val activeCoupleId = dao.getUserProfile(session.userId)?.coupleId?.takeIf { it.isNotBlank() }
+        if (isStaleCoupleWork(activeCoupleId, coupleId)) {
+            // A queued worker for a pair that was replaced must not sync the old
+            // couple or redirect the session folder of the new pair.
+            return Result.success()
+        }
         val repository = CoupleRepository(
             appContext = applicationContext,
             dao = dao,
@@ -66,6 +72,9 @@ class CoupleSyncWorker(
     companion object {
         const val KEY_COUPLE_ID = "couple_id"
         private const val MAX_DRAIN_PASSES = 5
+
+        internal fun isStaleCoupleWork(activeCoupleId: String?, workCoupleId: String): Boolean =
+            activeCoupleId.isNullOrBlank() || activeCoupleId != workCoupleId
 
         internal fun isPermanentSyncFailure(error: Throwable?): Boolean {
             var current = error

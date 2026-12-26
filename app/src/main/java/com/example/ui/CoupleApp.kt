@@ -631,6 +631,8 @@ private fun CoupleReadyScaffold(
             joinState = joinPairState,
             onCheckConnection = viewModel::checkPairConnection,
             onClearJoinResult = viewModel::clearJoinPairResult,
+            onConfirmJoinReplacement = viewModel::confirmJoinCoupleReplacement,
+            onCancelJoinReplacement = viewModel::cancelJoinCoupleReplacement,
             onSyncNow = viewModel::syncNow,
             onExportBackup = viewModel::exportBackup,
             onImportBackup = viewModel::restoreBackup,

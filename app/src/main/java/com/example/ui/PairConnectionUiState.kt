@@ -10,11 +10,17 @@ enum class PairConnectionStatus {
     SYNC_ERROR,
 }
 
+data class JoinReplacementPrompt(
+    val existingCoupleId: String,
+    val targetCoupleId: String,
+)
+
 data class JoinPairUiState(
     val isJoining: Boolean = false,
     val isSuccess: Boolean? = null,
     val message: String? = null,
     val coupleId: String? = null,
+    val replacementPrompt: JoinReplacementPrompt? = null,
 )
 
 data class PairConnectionUiState(
