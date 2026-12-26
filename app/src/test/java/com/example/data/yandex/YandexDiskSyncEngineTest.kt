@@ -21,6 +21,7 @@ import com.example.data.local.OnlyForUsDatabase
 import com.example.data.local.PendingSyncOpEntity
 import com.example.data.local.ProcessedEventEntity
 import com.example.data.local.WishlistItemEntity
+import com.example.data.migration.PairMigrationState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -113,6 +114,39 @@ class YandexDiskSyncEngineTest {
             assertEquals(5L, merged.legacyHugCount)
             assertEquals(1L, com.example.data.HugCounterState.count(merged.hugCountersJson, Partner.LYOVA))
             assertEquals(6L, merged.hugCount)
+        }
+    }
+
+    @Test
+    fun remoteSnapshotMergePreservesLocalPairMigrationMarker() = runBlocking {
+        withFixture { context, dao, sessionStore ->
+            dao.upsertCoupleSpace(
+                couple().copy(
+                    pairMigrationSourceId = "old-space",
+                    pairMigrationSourceChecksum = "checksum-1",
+                    pairMigrationCompletedAt = 77L,
+                    pairMigrationState = PairMigrationState.MERGE_COMMITTED,
+                    pairMigrationTargetInstanceId = "instance-1",
+                ),
+            )
+            val remoteSnapshot = JSONObject()
+                .put("id", COUPLE_ID)
+                .put("hugCount", 2L)
+                .toString()
+            sessionStore.setSharedFolderPath(SHARED_ROOT)
+            val remote = SharedFakeDiskApi(
+                initialFiles = mapOf("$SHARED_ROOT/couple.json" to remoteSnapshot.toByteArray()),
+            )
+
+            val result = engine(context, dao, sessionStore, remote).syncCoupleSpace(COUPLE_ID)
+
+            assertTrue("snapshot sync failed: ${result.exceptionOrNull()?.message}", result.isSuccess)
+            val merged = dao.getCoupleSpace(COUPLE_ID)!!
+            assertEquals("old-space", merged.pairMigrationSourceId)
+            assertEquals("checksum-1", merged.pairMigrationSourceChecksum)
+            assertEquals(77L, merged.pairMigrationCompletedAt)
+            assertEquals(PairMigrationState.MERGE_COMMITTED, merged.pairMigrationState)
+            assertEquals("instance-1", merged.pairMigrationTargetInstanceId)
         }
     }
 
@@ -298,6 +332,76 @@ class YandexDiskSyncEngineTest {
             assertFalse(daoA.isEventProcessed("000_malformed"))
             assertFalse(daoA.isEventProcessed("001_missing_data"))
             assertFalse(daoA.isEventProcessed("002_unknown_type"))
+        }
+    }
+
+    @Test
+    fun corruptedHugCountersEventDoesNotBlockOtherEventsAndStaysRetryable() = runBlocking {
+        withTwoRepositories { _, _, _, repositoryA, _, daoA, _, remote ->
+            val item = wishlistItem(
+                id = "applied-after-corrupt-hug",
+                authorUid = OWNER_B,
+                title = "Применено после повреждённого объятия",
+                revision = 1L,
+                updatedAt = 500L,
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/000_corrupt_hug.json",
+                JSONObject()
+                    .put("opId", "corrupt-hug-1")
+                    .put("entityType", "HUG")
+                    .put(
+                        "data",
+                        JSONObject()
+                            .put("sender", Partner.LYOVA.name)
+                            .put("lastHugAt", 10L)
+                            .put("hugCountersJson", "{broken"),
+                    )
+                    .toString()
+                    .toByteArray(),
+            )
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/001_valid_wishlist.json",
+                wishlistEvent(item.toDoc(), "valid-after-corrupt-hug").toByteArray(),
+            )
+
+            assertSyncSuccess(
+                "corrupted hug event is skipped without blocking other events",
+                repositoryA.syncNow(COUPLE_ID),
+            )
+            assertFalse(daoA.isEventProcessed("corrupt-hug-1"))
+            assertFalse(daoA.isEventProcessed("hug_corrupt-hug-1"))
+            assertEquals(
+                "Применено после повреждённого объятия",
+                daoA.getWishlistItemById(item.id)?.title,
+            )
+
+            remote.replaceFile(
+                "$SHARED_ROOT/changes/000_corrupt_hug.json",
+                JSONObject()
+                    .put("opId", "corrupt-hug-1")
+                    .put("entityType", "HUG")
+                    .put(
+                        "data",
+                        JSONObject()
+                            .put("sender", Partner.LYOVA.name)
+                            .put("lastHugAt", 20L)
+                            .put("hugCountersJson", JSONObject().put("LYOVA:dev-a", 1L).toString()),
+                    )
+                    .toString()
+                    .toByteArray(),
+            )
+
+            assertSyncSuccess(
+                "repaired hug event is applied on retry",
+                repositoryA.syncNow(COUPLE_ID),
+            )
+            assertTrue(daoA.isEventProcessed("hug_corrupt-hug-1"))
+            val space = daoA.getCoupleSpace(COUPLE_ID)!!
+            assertEquals(
+                1L,
+                com.example.data.HugCounterState.count(space.hugCountersJson, Partner.LYOVA),
+            )
         }
     }
 

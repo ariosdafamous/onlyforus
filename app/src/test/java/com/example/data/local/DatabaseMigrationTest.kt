@@ -11,6 +11,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.example.data.local.LoveNoteEntity
+import com.example.data.local.MemoryEntity
+import com.example.data.migration.PairMigrationState
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -20,10 +23,10 @@ import org.robolectric.annotation.Config
 class DatabaseMigrationTest {
 
     @Test
-    fun upgradesVersionsOneThroughSixWithoutLosingLocalData() = runBlocking {
+    fun upgradesVersionsOneThroughSevenWithoutLosingLocalData() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
-        for (oldVersion in 1..6) {
+        for (oldVersion in 1..7) {
             val databaseName = "migration-v$oldVersion.db"
             context.deleteDatabase(databaseName)
             try {
@@ -42,6 +45,7 @@ class DatabaseMigrationTest {
                         OnlyForUsDatabase.MIGRATION_4_5,
                         OnlyForUsDatabase.MIGRATION_5_6,
                         OnlyForUsDatabase.MIGRATION_6_7,
+                        OnlyForUsDatabase.MIGRATION_7_8,
                     )
                     .allowMainThreadQueries()
                     .build()
@@ -72,6 +76,20 @@ class DatabaseMigrationTest {
                         if (oldVersion >= 4) "/tmp/home-photo.jpg" else null,
                         space.homePhotoLocalPath,
                     )
+                    // In-place upgrade of a real local database: spaces are NEW, not UNKNOWN,
+                    // and each gets a stable target instance identity.
+                    assertEquals(PairMigrationState.NEW, space.pairMigrationState)
+                    assertNull(space.pairMigrationSourceId)
+                    assertNull(space.pairMigrationSourceChecksum)
+                    assertEquals(0L, space.pairMigrationCompletedAt)
+                    assertTrue(space.pairMigrationTargetInstanceId?.isNotBlank() == true)
+
+                    migrated.openHelper.readableDatabase
+                        .query("SELECT COUNT(*) FROM `pair_migration_journal`")
+                        .use { cursor ->
+                            assertTrue(cursor.moveToFirst())
+                            assertEquals(0, cursor.getInt(0))
+                        }
 
                     val note = dao.getNoteById("migration-note")
                     assertNotNull("love_notes row lost upgrading v$oldVersion", note)
@@ -93,6 +111,63 @@ class DatabaseMigrationTest {
             } finally {
                 context.deleteDatabase(databaseName)
             }
+        }
+    }
+
+    @Test
+    fun migrationInventoryIncludesSoftDeletedRows() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(
+            context,
+            OnlyForUsDatabase::class.java,
+        ).allowMainThreadQueries().build()
+
+        try {
+            val dao = database.dao()
+            dao.upsertNote(
+                LoveNoteEntity(
+                    id = "deleted-note",
+                    coupleId = "inventory-space",
+                    authorUid = "user-1",
+                    author = "Лёва",
+                    memberUidsCsv = "user-1,user-2",
+                    title = "Удалённая заметка",
+                    body = "Должна попасть в инвентаризацию",
+                    category = "LOVE",
+                    paperTint = "rose",
+                    favorite = false,
+                    revision = 2L,
+                    createdAt = 10L,
+                    updatedAt = 20L,
+                    deletedAt = 30L,
+                ),
+            )
+            dao.upsertMemory(
+                MemoryEntity(
+                    id = "deleted-memory",
+                    coupleId = "inventory-space",
+                    authorUid = "user-2",
+                    author = "Ульяша",
+                    memberUidsCsv = "user-1,user-2",
+                    title = "Удалённое воспоминание",
+                    story = "Не терять tombstone",
+                    epochDay = 20_000L,
+                    photoRemoteName = null,
+                    localPhotoPath = null,
+                    revision = 3L,
+                    createdAt = 10L,
+                    updatedAt = 20L,
+                    deletedAt = 40L,
+                ),
+            )
+
+            assertEquals(1, dao.countAllNotes("inventory-space"))
+            val memories = dao.getAllMemoriesForMigration("inventory-space")
+            assertEquals(1, memories.size)
+            assertEquals(40L, memories.single().deletedAt)
+            assertEquals(0, dao.countAllNotes("another-space"))
+        } finally {
+            database.close()
         }
     }
 
@@ -257,6 +332,13 @@ class DatabaseMigrationTest {
                     "`homePhotoAuthorUid` TEXT NOT NULL DEFAULT ''",
                 )
                 copiedColumns += listOf("homePhotoRevision", "homePhotoAuthorUid")
+            }
+            if (version >= 7) {
+                columns += listOf(
+                    "`hugCountersJson` TEXT NOT NULL DEFAULT '{}'",
+                    "`legacyHugCount` INTEGER NOT NULL DEFAULT 0",
+                )
+                copiedColumns += listOf("hugCountersJson", "legacyHugCount")
             }
 
             columns += listOf(

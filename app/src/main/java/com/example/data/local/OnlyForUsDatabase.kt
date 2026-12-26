@@ -19,8 +19,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         GameEntity::class,
         PendingSyncOpEntity::class,
         ProcessedEventEntity::class,
+        PairMigrationJournalEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class OnlyForUsDatabase : RoomDatabase() {
@@ -198,6 +199,48 @@ abstract class OnlyForUsDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `pairMigrationSourceId` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `pairMigrationSourceChecksum` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `pairMigrationCompletedAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `pairMigrationState` TEXT NOT NULL DEFAULT 'NEW'")
+                db.execSQL("ALTER TABLE `couple_spaces` ADD COLUMN `pairMigrationTargetInstanceId` TEXT DEFAULT NULL")
+                // In-place upgrade of an existing local database: its spaces are real, not restored
+                // from an old backup, so they stay NEW and each gets a stable instance identity.
+                db.execSQL(
+                    "UPDATE `couple_spaces` SET `pairMigrationTargetInstanceId` = lower(hex(randomblob(16))) " +
+                        "WHERE `pairMigrationTargetInstanceId` IS NULL",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pair_migration_journal` (
+                        `migrationId` TEXT NOT NULL,
+                        `sourceCoupleId` TEXT NOT NULL,
+                        `targetCoupleId` TEXT NOT NULL,
+                        `stage` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `sourceChecksum` TEXT NOT NULL,
+                        `notesMerged` INTEGER NOT NULL,
+                        `ideasMerged` INTEGER NOT NULL,
+                        `datesMerged` INTEGER NOT NULL,
+                        `memoriesMerged` INTEGER NOT NULL,
+                        `wishlistMerged` INTEGER NOT NULL,
+                        `gamesMerged` INTEGER NOT NULL,
+                        `conflicts` INTEGER NOT NULL,
+                        `remappedIds` INTEGER NOT NULL,
+                        `outboxRewired` INTEGER NOT NULL,
+                        `mediaPending` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`migrationId`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun getInstance(context: Context): OnlyForUsDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -205,7 +248,15 @@ abstract class OnlyForUsDatabase : RoomDatabase() {
                     OnlyForUsDatabase::class.java,
                     "onlyforus.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                    )
                     .build()
                     .also { instance = it }
             }

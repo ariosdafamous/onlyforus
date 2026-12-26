@@ -30,6 +30,13 @@ interface OnlyForUsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCoupleSpace(entity: CoupleSpaceEntity)
 
+    @Query(
+        "SELECT * FROM couple_spaces " +
+            "WHERE pairMigrationSourceId = :sourceId AND pairMigrationState = 'COMPLETED' " +
+            "ORDER BY pairMigrationCompletedAt DESC LIMIT 1",
+    )
+    suspend fun findCompletedMigrationTarget(sourceId: String): CoupleSpaceEntity?
+
     @Query("UPDATE couple_spaces SET homePhotoLocalPath = :localPath WHERE id = :coupleId")
     suspend fun updateHomePhotoLocalPath(coupleId: String, localPath: String?)
 
@@ -104,6 +111,42 @@ interface OnlyForUsDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertGame(entity: GameEntity)
+
+    // --- Migration inventory (includes soft-deleted rows) ---
+    @Query("SELECT COUNT(*) FROM love_notes WHERE coupleId = :coupleId")
+    suspend fun countAllNotes(coupleId: String): Int
+
+    @Query("SELECT COUNT(*) FROM date_ideas WHERE coupleId = :coupleId")
+    suspend fun countAllIdeas(coupleId: String): Int
+
+    @Query("SELECT COUNT(*) FROM special_dates WHERE coupleId = :coupleId")
+    suspend fun countAllSpecialDates(coupleId: String): Int
+
+    @Query("SELECT * FROM memories WHERE coupleId = :coupleId")
+    suspend fun getAllMemoriesForMigration(coupleId: String): List<MemoryEntity>
+
+    @Query("SELECT COUNT(*) FROM wishlist_items WHERE coupleId = :coupleId")
+    suspend fun countAllWishlistItems(coupleId: String): Int
+
+    @Query("SELECT COUNT(*) FROM games WHERE coupleId = :coupleId")
+    suspend fun countAllGames(coupleId: String): Int
+
+    // Full source rows for a future, transactional couple-space migration.
+    // These reads intentionally include soft-deleted rows so tombstones survive transfer.
+    @Query("SELECT * FROM love_notes WHERE coupleId = :coupleId")
+    suspend fun getAllNotesForMigration(coupleId: String): List<LoveNoteEntity>
+
+    @Query("SELECT * FROM date_ideas WHERE coupleId = :coupleId")
+    suspend fun getAllIdeasForMigration(coupleId: String): List<DateIdeaEntity>
+
+    @Query("SELECT * FROM special_dates WHERE coupleId = :coupleId")
+    suspend fun getAllSpecialDatesForMigration(coupleId: String): List<SpecialDateEntity>
+
+    @Query("SELECT * FROM wishlist_items WHERE coupleId = :coupleId")
+    suspend fun getAllWishlistItemsForMigration(coupleId: String): List<WishlistItemEntity>
+
+    @Query("SELECT * FROM games WHERE coupleId = :coupleId")
+    suspend fun getAllGamesForMigration(coupleId: String): List<GameEntity>
 
     // --- Sync Queue ---
     @Query("SELECT * FROM pending_sync_ops WHERE coupleId = :coupleId ORDER BY createdAt ASC")

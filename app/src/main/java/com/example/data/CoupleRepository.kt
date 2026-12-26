@@ -36,8 +36,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.SecureRandom
 import java.util.UUID
+import com.example.data.migration.PairMigrationResult
+import com.example.data.migration.PairMigrationState
+import com.example.data.migration.PairSpaceMigrator
 
 class CoupleRepository(
     private val appContext: Context,
@@ -154,11 +158,11 @@ class CoupleRepository(
         val normalized = YandexSessionStore.normalizeDiskFolderPath(folderPath)
         val check = syncEngine.verifySharedFolderAccess(normalized, coupleId)
         if (check.isFailure) {
-            return Result.failure(check.exceptionOrNull() ?: Exception("Не удалось открыть папку на Яндекс Диске"))
+            return Result.failure(check.exceptionOrNull() ?: Exception("Не удалось открыть общую папку"))
         }
         if (check.getOrNull() != true) {
             return Result.failure(
-                IllegalStateException("Папка «$normalized» не найдена или недоступна. Проверьте путь к принятой общей папке Яндекс Диска."),
+                IllegalStateException("Не удалось открыть общую папку. Проверьте путь к папке или попробуйте найти её автоматически."),
             )
         }
         _syncStatus.update { it.copy(sharedFolderPath = normalized, isFolderConnected = true) }
@@ -166,14 +170,419 @@ class CoupleRepository(
         return syncNow(coupleId)
     }
 
+    suspend fun discoverAccessibleCoupleSpaces(): Result<List<DiscoveredCoupleSpace>> =
+        discoverAccessibleCoupleSpacesDetailed().map { it.spaces }
+
+    suspend fun discoverAccessibleCoupleSpacesDetailed(): Result<CoupleDiscoveryOutcome> =
+        syncEngine.discoverAccessibleCoupleSpacesDetailed().map { outcome ->
+            outcome.copy(
+                spaces = outcome.spaces.map { space ->
+                    space.copy(isOwnedByCurrentUser = space.ownerUid == currentUserId)
+                },
+            )
+        }
+
+    /**
+     * Read-only cloud validation for the pair settings screen. It checks only
+     * the currently configured folder, reads couple.json directly from Yandex
+     * Disk and never writes local storage or changes the session folder.
+     */
+    suspend fun checkPairConnection(coupleId: String): PairConnectionCheckResult =
+        withContext(Dispatchers.IO) {
+            val checkedAt = System.currentTimeMillis()
+            val normalizedId = coupleId.trim().uppercase()
+            val folderPath = YandexSessionStore.normalizeDiskFolderPath(
+                sessionStore.getSharedFolderPath(),
+            )
+            var folderAvailable: Boolean? = null
+            var coupleJsonReadable: Boolean? = null
+            var coupleJsonValid: Boolean? = null
+
+            fun failure(
+                failure: PairConnectionFailure,
+                message: String,
+                diagnostic: String?,
+                httpCode: Int? = null,
+                members: List<String> = emptyList(),
+            ) = PairConnectionCheckResult(
+                folderPath = folderPath,
+                folderAvailable = folderAvailable,
+                coupleJsonReadable = coupleJsonReadable,
+                coupleJsonValid = coupleJsonValid,
+                cloudMemberUids = members,
+                failure = failure,
+                httpCode = httpCode,
+                errorMessage = message,
+                diagnostic = diagnostic,
+                checkedAt = checkedAt,
+            )
+
+            try {
+                val exists = diskClient.folderExists(folderPath)
+                folderAvailable = exists
+                if (!exists) {
+                    coupleJsonValid = false
+                    return@withContext failure(
+                        failure = PairConnectionFailure.NO_FOLDER_ACCESS,
+                        message = "Общая папка не найдена или недоступна. Проверьте путь к папке и доступ к Яндекс Диску.",
+                        diagnostic = "folderExists($folderPath) = false (404)",
+                        httpCode = 404,
+                    )
+                }
+
+                val rawSnapshot = diskClient.downloadText("$folderPath/couple.json")
+                if (rawSnapshot == null) {
+                    coupleJsonReadable = false
+                    coupleJsonValid = false
+                    return@withContext failure(
+                        failure = PairConnectionFailure.CHECK_FAILED,
+                        message = "В общей папке не найден файл couple.json. Проверьте выбранную папку.",
+                        diagnostic = "$folderPath/couple.json: 404",
+                        httpCode = 404,
+                    )
+                }
+                coupleJsonReadable = true
+
+                val json = runCatching { JSONObject(rawSnapshot) }.getOrNull()
+                if (json == null) {
+                    coupleJsonValid = false
+                    return@withContext failure(
+                        failure = PairConnectionFailure.CHECK_FAILED,
+                        message = "Файл couple.json повреждён: не удалось прочитать данные пары.",
+                        diagnostic = "$folderPath/couple.json: invalid JSON",
+                    )
+                }
+
+                val remoteId = json.optString("id").trim()
+                if (!remoteId.equals(normalizedId, ignoreCase = true)) {
+                    coupleJsonValid = false
+                    val reason = if (remoteId.isBlank()) {
+                        "В файле couple.json отсутствует код пары."
+                    } else {
+                        "В общей папке находится другая пара: код не совпадает."
+                    }
+                    return@withContext failure(
+                        failure = PairConnectionFailure.CHECK_FAILED,
+                        message = reason,
+                        diagnostic = "$folderPath/couple.json: expected id=$normalizedId, actual id=${remoteId.ifBlank { "<blank>" }}",
+                    )
+                }
+
+                val members = buildList {
+                    json.optJSONArray("memberUids")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).trim()
+                                .takeIf { it.isNotBlank() }
+                                ?.let(::add)
+                        }
+                    }
+                }.distinct()
+                if (members.isEmpty()) {
+                    coupleJsonValid = false
+                    return@withContext failure(
+                        failure = PairConnectionFailure.CHECK_FAILED,
+                        message = "В данных пары не указаны участники (memberUids).",
+                        diagnostic = "$folderPath/couple.json: memberUids пуст или отсутствует",
+                    )
+                }
+
+                coupleJsonValid = true
+                if (currentUserId !in members) {
+                    return@withContext failure(
+                        failure = PairConnectionFailure.CHECK_FAILED,
+                        message = "В облачных данных пары не найден текущий аккаунт. Проверьте, что вы вошли в правильный Яндекс-аккаунт.",
+                        diagnostic = "$folderPath/couple.json: currentUserId=$currentUserId отсутствует в memberUids=$members",
+                        members = members,
+                    )
+                }
+
+                PairConnectionCheckResult(
+                    folderPath = folderPath,
+                    folderAvailable = true,
+                    coupleJsonReadable = true,
+                    coupleJsonValid = true,
+                    cloudMemberUids = members,
+                    failure = PairConnectionFailure.NONE,
+                    checkedAt = checkedAt,
+                    diagnostic = "$folderPath/couple.json: id=$remoteId; members=${members.size}",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SyncApiException) {
+                logAppError(TAG, OperationType.GET, "checkPairConnection:$coupleId", e)
+                val failureType = if (e.httpCode in setOf(401, 403, 404)) {
+                    PairConnectionFailure.NO_FOLDER_ACCESS
+                } else {
+                    PairConnectionFailure.CHECK_FAILED
+                }
+                if (failureType == PairConnectionFailure.NO_FOLDER_ACCESS) {
+                    folderAvailable = false
+                }
+                failure(
+                    failure = failureType,
+                    message = friendlyPairConnectionError(e.httpCode),
+                    diagnostic = "HTTP ${e.httpCode} (${e.errorCode ?: "unknown"}): ${e.message}",
+                    httpCode = e.httpCode,
+                )
+            } catch (e: IOException) {
+                logAppError(TAG, OperationType.GET, "checkPairConnection:$coupleId", e)
+                failure(
+                    failure = PairConnectionFailure.CHECK_FAILED,
+                    message = friendlyPairConnectionError(null, networkFailure = true),
+                    diagnostic = "${e.javaClass.simpleName}: ${e.message.orEmpty()}",
+                )
+            } catch (e: Exception) {
+                logAppError(TAG, OperationType.GET, "checkPairConnection:$coupleId", e)
+                failure(
+                    failure = PairConnectionFailure.CHECK_FAILED,
+                    message = "Не удалось проверить подключение: ${e.localizedMessage ?: "неизвестная ошибка"}.",
+                    diagnostic = "${e.javaClass.simpleName}: ${e.message.orEmpty()}",
+                )
+            }
+        }
+
     // --- Onboarding / Pairing ---
 
+    /**
+     * Moves local records of [sourceCoupleId] into [targetCoupleId] without switching the
+     * active profile or session folder. If the target space is not stored locally yet, it
+     * is read from Yandex Disk and inserted once; the source space is never changed.
+     */
+    suspend fun migrateCoupleSpace(sourceCoupleId: String, targetCoupleId: String): PairMigrationResult {
+        val sourceId = sourceCoupleId.trim()
+        val requestedTargetId = targetCoupleId.trim().uppercase()
+        if (!requestedTargetId.matches(COUPLE_CODE_REGEX)) {
+            return PairMigrationResult(
+                success = false,
+                stage = MIGRATION_STAGE_PREPARED,
+                message = "Код приглашения должен состоять из 6–16 латинских букв и цифр",
+                journal = null,
+            )
+        }
+        if (requestedTargetId.equals(sourceId, ignoreCase = true)) {
+            return PairMigrationResult(
+                success = false,
+                stage = MIGRATION_STAGE_PREPARED,
+                message = "Текущая и новая пара совпадают",
+                journal = null,
+            )
+        }
+        if (dao.getCoupleSpace(sourceId) == null) {
+            return PairMigrationResult(
+                success = false,
+                stage = MIGRATION_STAGE_PREPARED,
+                message = "Текущая пара не найдена",
+                journal = null,
+            )
+        }
+        val targetId = ensureTargetSpaceLoaded(requestedTargetId).getOrElse { error ->
+            return PairMigrationResult(
+                success = false,
+                stage = MIGRATION_STAGE_PREPARED,
+                message = error.localizedMessage ?: "Не удалось открыть новую пару",
+                journal = null,
+            )
+        }
+        return PairSpaceMigrator(database, dao).migrate(sourceId, targetId)
+    }
+
+    private suspend fun ensureTargetSpaceLoaded(requestedTargetId: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            try {
+                dao.getCoupleSpace(requestedTargetId)?.let { return@withContext Result.success(it.id) }
+                val folderPath = syncEngine.findSharedFolderPath(requestedTargetId)
+                    ?: return@withContext Result.failure(
+                        IllegalStateException(
+                            "Не удалось найти пару с кодом $requestedTargetId. " +
+                                "Проверьте код приглашения и доступ к общей папке.",
+                        ),
+                    )
+                val rawSnapshot = diskClient.downloadText("$folderPath/couple.json")
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("В общей папке нет данных пары. Попробуйте найти папку ещё раз."),
+                    )
+                val json = runCatching { JSONObject(rawSnapshot) }.getOrNull()
+                    ?: return@withContext Result.failure(
+                        IllegalStateException("Не удалось прочитать данные пары. Попробуйте ещё раз."),
+                    )
+                val remoteId = json.optString("id").trim()
+                if (remoteId.isBlank()) {
+                    return@withContext Result.failure(
+                        IllegalStateException("В общей папке не найден код приглашения."),
+                    )
+                }
+                if (!remoteId.equals(requestedTargetId, ignoreCase = true)) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Код приглашения не совпадает с найденной парой."),
+                    )
+                }
+                val entity = parseRemoteCoupleSpace(remoteId, json, System.currentTimeMillis())
+                val resolvedId = database.withTransaction {
+                    val existing = dao.getCoupleSpace(remoteId) ?: dao.getCoupleSpace(requestedTargetId)
+                    if (existing != null) {
+                        existing.id
+                    } else {
+                        dao.upsertCoupleSpace(entity)
+                        entity.id
+                    }
+                }
+                Result.success(resolvedId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logAppError(TAG, OperationType.UPDATE, "migration-load:$requestedTargetId", e)
+                Result.failure(Exception(friendlyNetworkError(e), e))
+            }
+        }
+
+    private fun parseRemoteCoupleSpace(
+        coupleId: String,
+        json: JSONObject,
+        now: Long,
+    ): CoupleSpaceEntity {
+        val ownerUid = json.optString("ownerUid").ifBlank { currentUserId }
+        val members = buildList {
+            json.optJSONArray("memberUids")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }.distinct().joinToString(",")
+        val countersJson = json.optString("hugCountersJson", "{}").ifBlank { "{}" }
+        val countersTotal = HugCounterState.total(countersJson)
+        val legacyHugCount = if (json.has("legacyHugCount")) {
+            json.optLong("legacyHugCount", 0L).coerceAtLeast(0L)
+        } else {
+            json.optLong("hugCount", 0L).coerceAtLeast(0L)
+        }
+        val rawHomePhotoName = if (json.isNull("homePhotoRemoteName")) {
+            null
+        } else {
+            json.optString("homePhotoRemoteName")
+        }
+        val homePhotoName = rawHomePhotoName
+            ?.ifBlank { null }
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?.trim()
+            ?.takeIf { it.matches(Regex("^[A-Za-z0-9._-]{4,120}$")) }
+        val createdAt = json.optLong("createdAt", 0L).takeIf { it > 0L } ?: now
+        val updatedAt = json.optLong("updatedAt", 0L).takeIf { it > 0L } ?: now
+        return CoupleSpaceEntity(
+            id = coupleId,
+            ownerUid = ownerUid,
+            memberUidsCsv = members,
+            startDateEpochDay = if (json.isNull("startDateEpochDay")) null else json.optLong("startDateEpochDay"),
+            startDateUpdatedAt = json.optLong("startDateUpdatedAt", 0L),
+            lyovaMood = json.optString("lyovaMood").ifBlank { null },
+            lyovaStatus = json.optString("lyovaStatus"),
+            lyovaMoodUpdatedAt = json.optLong("lyovaMoodUpdatedAt", 0L),
+            ulyashaMood = json.optString("ulyashaMood").ifBlank { null },
+            ulyashaStatus = json.optString("ulyashaStatus"),
+            ulyashaMoodUpdatedAt = json.optLong("ulyashaMoodUpdatedAt", 0L),
+            hugCount = Math.addExact(legacyHugCount, countersTotal),
+            lastHugBy = json.optString("lastHugBy").ifBlank { null },
+            lastHugAt = json.optLong("lastHugAt", 0L),
+            hugCountersJson = countersJson,
+            legacyHugCount = legacyHugCount,
+            helpPingAt = json.optLong("helpPingAt", 0L),
+            helpPingMessage = json.optString("helpPingMessage"),
+            helpPingError = json.optString("helpPingError"),
+            helpPingSeenAt = json.optLong("helpPingSeenAt", 0L),
+            lyovaAvatarKey = PartnerAvatars.sanitizeKey(json.optString("lyovaAvatarKey")),
+            lyovaAvatarUpdatedAt = json.optLong("lyovaAvatarUpdatedAt", 0L),
+            ulyashaAvatarKey = PartnerAvatars.sanitizeKey(json.optString("ulyashaAvatarKey")),
+            ulyashaAvatarUpdatedAt = json.optLong("ulyashaAvatarUpdatedAt", 0L),
+            homePhotoRemoteName = homePhotoName,
+            homePhotoLocalPath = null,
+            homePhotoUpdatedAt = json.optLong("homePhotoUpdatedAt", 0L),
+            homePhotoRevision = json.optLong("homePhotoRevision", 0L).coerceAtLeast(0L),
+            homePhotoAuthorUid = json.optString("homePhotoAuthorUid").ifBlank { ownerUid },
+            homePhotoDeletedAt = if (json.isNull("homePhotoDeletedAt")) null else json.optLong("homePhotoDeletedAt"),
+            revision = json.optLong("revision", 1L).coerceAtLeast(1L),
+            createdAt = createdAt,
+            updatedAt = updatedAt,
+        )
+    }
+
+    private suspend fun isConfirmedCompletedMigrationTarget(
+        targetCoupleId: String,
+        sourceCoupleId: String,
+    ): Boolean {
+        val target = dao.getCoupleSpace(targetCoupleId) ?: return false
+        return target.pairMigrationState == PairMigrationState.COMPLETED &&
+            target.pairMigrationSourceId == sourceCoupleId
+    }
+
+    /**
+     * Read-only inventory for the local space. Includes deleted rows and the durable
+     * outbox so the UI can show what must be preserved before any pair migration.
+     */
+    suspend fun inspectLocalData(coupleId: String): CoupleDataInventory = withContext(Dispatchers.IO) {
+        val memories = dao.getAllMemoriesForMigration(coupleId)
+        val pendingOps = dao.getPendingOps(coupleId)
+        val couple = dao.getCoupleSpace(coupleId)
+
+        fun isBackupMediaAvailable(remoteName: String?, localPath: String?): Boolean {
+            val safeName = remoteName?.takeIf {
+                it.matches(Regex("[A-Za-z0-9._-]{4,120}"))
+            }
+            val file = localPath?.takeIf { it.isNotBlank() }?.let(::File)
+            return safeName != null && file?.isFile == true
+        }
+
+        val unavailableMemoryPhotos = memories.count { memory ->
+            (!memory.photoRemoteName.isNullOrBlank() || !memory.localPhotoPath.isNullOrBlank()) &&
+                !isBackupMediaAvailable(memory.photoRemoteName, memory.localPhotoPath)
+        }
+        val unavailablePendingPhotos = pendingOps.count { op ->
+            (!op.photoRemoteName.isNullOrBlank() || !op.photoLocalPath.isNullOrBlank()) &&
+                !isBackupMediaAvailable(op.photoRemoteName, op.photoLocalPath)
+        }
+        val unavailableHomePhoto = if (
+            couple != null &&
+            (!couple.homePhotoRemoteName.isNullOrBlank() || !couple.homePhotoLocalPath.isNullOrBlank())
+        ) {
+            if (isBackupMediaAvailable(couple.homePhotoRemoteName, couple.homePhotoLocalPath)) 0 else 1
+        } else {
+            0
+        }
+
+        CoupleDataInventory(
+            coupleId = coupleId,
+            notes = dao.countAllNotes(coupleId),
+            ideas = dao.countAllIdeas(coupleId),
+            specialDates = dao.countAllSpecialDates(coupleId),
+            memories = memories.size,
+            wishlistItems = dao.countAllWishlistItems(coupleId),
+            games = dao.countAllGames(coupleId),
+            pendingOperations = pendingOps.size,
+            pendingPhotoOperations = pendingOps.count {
+                !it.photoRemoteName.isNullOrBlank() || !it.photoLocalPath.isNullOrBlank()
+            },
+            unavailableBackupPhotos = unavailableMemoryPhotos + unavailablePendingPhotos + unavailableHomePhoto,
+            attributedHugCount = couple?.let { HugCounterState.total(it.hugCountersJson) } ?: 0L,
+            legacyHugCount = couple?.legacyHugCount ?: 0L,
+            hugCountersJson = couple?.hugCountersJson ?: "{}",
+        )
+    }
+
     suspend fun createCoupleSpace(role: Partner, folderPath: String): Result<String> {
+        val existingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
+        if (existingCoupleId != null) {
+            val completedTarget = dao.findCompletedMigrationTarget(existingCoupleId)
+            if (completedTarget == null || completedTarget.pairMigrationSourceId != existingCoupleId) {
+                return Result.failure(
+                    IllegalStateException(
+                        "У вас уже есть пара. Сначала перенесите её данные, затем создавайте новую.",
+                    ),
+                )
+            }
+        }
         return try {
             val now = System.currentTimeMillis()
             val code = generateCoupleCode()
             val normalizedFolder = YandexSessionStore.normalizeDiskFolderPath(folderPath)
-            sessionStore.setSharedFolderPath(normalizedFolder)
 
             val coupleEntity = CoupleSpaceEntity(
                 id = code,
@@ -193,11 +602,12 @@ class CoupleRepository(
                 revision = 1L,
                 createdAt = now,
                 updatedAt = now,
+                pairMigrationTargetInstanceId = UUID.randomUUID().toString(),
             )
             val remoteInitialization = syncEngine.initializeCoupleSpace(normalizedFolder, coupleEntity)
             if (remoteInitialization.isFailure) {
                 return Result.failure(
-                    remoteInitialization.exceptionOrNull() ?: IllegalStateException("Не удалось создать общее пространство на Яндекс Диске"),
+                    remoteInitialization.exceptionOrNull() ?: IllegalStateException("Не удалось создать пару. Попробуйте ещё раз."),
                 )
             }
 
@@ -215,6 +625,9 @@ class CoupleRepository(
                 )
                 enqueueCoupleEvent(code, coupleEntity)
             }
+            // Commit the session folder only after remote initialization and the local
+            // profile transaction both succeed. Failed setup must not redirect later syncs.
+            withContext(Dispatchers.IO) { sessionStore.setSharedFolderPath(normalizedFolder) }
             enqueueBackgroundSync(code)
             syncNow(code)
             Result.success(code)
@@ -229,11 +642,34 @@ class CoupleRepository(
     suspend fun joinCoupleSpace(rawCode: String, role: Partner, folderPath: String): Result<String> {
         val code = rawCode.trim().uppercase()
         if (!code.matches(Regex("^[A-Z0-9]{6,16}$"))) {
-            return Result.failure(IllegalArgumentException("Код должен состоять из 6–16 латинских букв и цифр"))
+            return Result.failure(IllegalArgumentException("Код приглашения должен состоять из 6–16 латинских букв и цифр"))
+        }
+        val existingCoupleId = dao.getUserProfile(currentUserId)?.coupleId?.takeIf { it.isNotBlank() }
+        val requestedFolder = runCatching {
+            YandexSessionStore.normalizeDiskFolderPath(folderPath)
+        }.getOrNull()
+        val currentFolder = sessionStore.getSharedFolderPath()
+        val switchingToMigratedTarget = existingCoupleId != null &&
+            !existingCoupleId.equals(code, ignoreCase = true) &&
+            isConfirmedCompletedMigrationTarget(code, existingCoupleId)
+        if (
+            existingCoupleId != null &&
+            !switchingToMigratedTarget &&
+            (
+                !existingCoupleId.equals(code, ignoreCase = true) ||
+                    requestedFolder == null ||
+                    !requestedFolder.equals(currentFolder, ignoreCase = true)
+                )
+        ) {
+            return Result.failure(
+                IllegalStateException(
+                    "У вас уже есть пара. Сначала перенесите её данные, затем подключайтесь к другой паре.",
+                ),
+            )
         }
         return try {
             val now = System.currentTimeMillis()
-            var normalizedFolder = YandexSessionStore.normalizeDiskFolderPath(folderPath)
+            var normalizedFolder = requestedFolder ?: YandexSessionStore.normalizeDiskFolderPath(folderPath)
 
             // Yandex mounts an accepted shared folder into each account independently.
             // Try the entered path first, then locate the folder by the invite code.
@@ -258,23 +694,32 @@ class CoupleRepository(
             if (remoteCoupleRaw == null) {
                 return Result.failure(
                     IllegalStateException(
-                        "Не удалось найти общую папку OnlyForUs. Убедитесь, что приглашение Яндекс Диска принято и папка доступна вашему аккаунту.",
+                        "Не удалось подключиться к паре. Проверьте код приглашения и убедитесь, что доступ к общей папке уже открыт.",
                     ),
                 )
             }
             val remoteJson = parsedRemoteJson
-                ?: return Result.failure(IllegalStateException("Файл пространства повреждён. Проверьте общую папку OnlyForUs."))
+                ?: return Result.failure(IllegalStateException("Не удалось прочитать данные пары. Попробуйте ещё раз."))
             val resolvedCoupleId = discoveredCoupleId
-                ?: return Result.failure(IllegalStateException("В общей папке нет кода пространства OnlyForUs."))
+                ?: return Result.failure(IllegalStateException("В общей папке не найден код приглашения."))
             if (!resolvedCoupleId.equals(code, ignoreCase = true)) {
                 return Result.failure(
                     IllegalStateException(
-                        "Код приглашения не совпадает с пространством в найденной папке Яндекс Диска.",
+                        "Код приглашения не подходит к найденной паре. Проверьте код.",
                     ),
                 )
             }
-            sessionStore.setSharedFolderPath(normalizedFolder)
-
+            if (
+                existingCoupleId != null &&
+                !existingCoupleId.equals(resolvedCoupleId, ignoreCase = true) &&
+                !isConfirmedCompletedMigrationTarget(resolvedCoupleId, existingCoupleId)
+            ) {
+                return Result.failure(
+                    IllegalStateException(
+                        "У вас уже есть пара. Сначала перенесите её данные, затем подключайтесь к другой паре.",
+                    ),
+                )
+            }
             val existingLocal = dao.getCoupleSpace(resolvedCoupleId)
             val members = buildSet {
                 existingLocal?.memberUidsCsv?.split(",")?.filter { it.isNotBlank() }?.let(::addAll)
@@ -304,6 +749,7 @@ class CoupleRepository(
                 revision = 1L,
                 createdAt = now,
                 updatedAt = now,
+                pairMigrationTargetInstanceId = UUID.randomUUID().toString(),
             )).copy(
                 memberUidsCsv = members,
                 updatedAt = now,
@@ -324,6 +770,9 @@ class CoupleRepository(
                 )
                 enqueueCoupleEvent(resolvedCoupleId, coupleEntity)
             }
+            // Keep the previous session path until the invite and local transaction
+            // have both been validated and committed.
+            withContext(Dispatchers.IO) { sessionStore.setSharedFolderPath(normalizedFolder) }
             enqueueBackgroundSync(resolvedCoupleId)
             syncNow(resolvedCoupleId)
             Result.success(resolvedCoupleId)
@@ -516,7 +965,7 @@ class CoupleRepository(
             val counters = HugCounterState.increment(current.hugCountersJson, sender, deviceId)
             val updated = current.copy(
                 hugCountersJson = counters,
-                hugCount = current.legacyHugCount + HugCounterState.total(counters),
+                hugCount = Math.addExact(current.legacyHugCount, HugCounterState.total(counters)),
                 lastHugBy = sender.name,
                 lastHugAt = now,
                 revision = current.revision + 1L,
@@ -1494,5 +1943,7 @@ class CoupleRepository(
     private companion object {
         const val TAG = "CoupleRepository"
         val HUG_DEVICE_ID_LOCK = Any()
+        val COUPLE_CODE_REGEX = Regex("^[A-Z0-9]{6,16}$")
+        const val MIGRATION_STAGE_PREPARED = "PREPARED"
     }
 }

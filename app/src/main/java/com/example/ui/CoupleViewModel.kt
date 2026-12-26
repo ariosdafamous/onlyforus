@@ -8,10 +8,13 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.CoupleDiscoveryException
 import com.example.data.CoupleRepository
+import com.example.data.CoupleDataInventory
 import com.example.data.CoupleSpaceDoc
 import com.example.data.DateIdeaDoc
 import com.example.data.DateUtils
+import com.example.data.friendlyDiscoveryError
 import com.example.data.GameDoc
 import com.example.data.GamePlatform
 import com.example.data.GameStatus
@@ -22,6 +25,8 @@ import com.example.data.MoodType
 import com.example.data.NoteCategory
 import com.example.data.NotePaperTint
 import com.example.data.Partner
+import com.example.data.PairConnectionFailure
+import com.example.data.primaryDiscoveryIssue
 import com.example.data.SpecialDateDoc
 import com.example.data.SyncApiException
 import com.example.data.SyncStatus
@@ -38,6 +43,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
@@ -45,6 +51,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 
@@ -111,6 +118,13 @@ data class CoupleUiState(
     val spotlightIdea: DateIdeaDoc? = null,
     val spotlightGame: GameDoc? = null,
 ) {
+    val hasBothParticipants: Boolean
+        get() = memberUids.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .count() >= 2
+
     val filteredNotes: List<LoveNoteDoc>
         get() = when (noteFilter) {
             NoteFilter.ALL -> notes
@@ -239,6 +253,23 @@ class CoupleViewModel(
 
     private val filters = MutableStateFlow(FilterState())
     private val setupState = MutableStateFlow(SetupBusyState())
+    private val _onboardingPairDiscoveryState = MutableStateFlow(OnboardingPairDiscoveryUiState())
+    val onboardingPairDiscoveryState: StateFlow<OnboardingPairDiscoveryUiState> =
+        _onboardingPairDiscoveryState.asStateFlow()
+    private var onboardingDiscoveryStarted = false
+    private var onboardingDiscoveryJob: Job? = null
+    private val _localDataInventory = MutableStateFlow<CoupleDataInventory?>(null)
+    val localDataInventory: StateFlow<CoupleDataInventory?> = _localDataInventory
+    private val _pairMigrationState = MutableStateFlow<PairMigrationUiState?>(null)
+    val pairMigrationState: StateFlow<PairMigrationUiState?> = _pairMigrationState
+    private val _transferOldDataState = MutableStateFlow(TransferOldDataUiState())
+    val transferOldDataState: StateFlow<TransferOldDataUiState> = _transferOldDataState
+    private var transferOldDataJob: Job? = null
+    private val _pairConnectionState = MutableStateFlow(PairConnectionUiState())
+    val pairConnectionState: StateFlow<PairConnectionUiState> = _pairConnectionState.asStateFlow()
+    private var pairConnectionCheckJob: Job? = null
+    private val _joinPairState = MutableStateFlow(JoinPairUiState())
+    val joinPairState: StateFlow<JoinPairUiState> = _joinPairState.asStateFlow()
     private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
@@ -431,7 +462,7 @@ class CoupleViewModel(
         repository.enqueueBackgroundSync(ready.coupleId)
         viewModelScope.launch {
             repository.syncNow(ready.coupleId)
-                .onSuccess { _toastEvents.tryEmit("Синхронизация с Яндекс Диском завершена") }
+                .onSuccess { _toastEvents.tryEmit("Синхронизация завершена") }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
                     _toastEvents.tryEmit(friendlyNetworkError(error))
@@ -443,7 +474,7 @@ class CoupleViewModel(
         val ready = currentReady ?: return
         viewModelScope.launch {
             repository.updateSharedFolderPath(ready.coupleId, folderPath)
-                .onSuccess { _toastEvents.tryEmit("Папка Яндекс Диска подключена и синхронизирована") }
+                .onSuccess { _toastEvents.tryEmit("Общая папка подключена и синхронизирована") }
                 .onFailure { error ->
                     if (error is CancellationException) throw error
                     _toastEvents.tryEmit(friendlyNetworkError(error))
@@ -451,37 +482,422 @@ class CoupleViewModel(
         }
     }
 
-    // --- Onboarding ---
-
-    fun createCoupleSpace(role: Partner, folderPath: String) {
+    fun inspectLocalData(coupleId: String) {
+        _localDataInventory.value = null
         viewModelScope.launch {
-            setupState.value = SetupBusyState(isBusy = true, errorMessage = null)
-            val result = repository.createCoupleSpace(role, folderPath)
-            if (result.isSuccess) {
-                setupState.value = SetupBusyState()
-                _toastEvents.tryEmit("Пространство создано! Отправьте приглашение на папку и код партнёру")
+            runCatching { repository.inspectLocalData(coupleId) }
+                .onSuccess { _localDataInventory.value = it }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _toastEvents.tryEmit(error.localizedMessage ?: "Не удалось проверить локальные данные")
+                }
+        }
+    }
+
+    fun startSpaceMigration(sourceCoupleId: String, targetCoupleId: String) {
+        if (_pairMigrationState.value?.isRunning == true) return
+        val sourceId = sourceCoupleId.trim()
+        val targetId = targetCoupleId.trim().uppercase()
+        val validationError = when {
+            !targetId.matches(COUPLE_CODE_REGEX) ->
+                "Код должен состоять из 6–16 латинских букв и цифр"
+            targetId.equals(sourceId, ignoreCase = true) ->
+                "Текущая и новая пара совпадают"
+            else -> null
+        }
+        if (validationError != null) {
+            _pairMigrationState.value = PairMigrationUiState(
+                isRunning = false,
+                stage = null,
+                message = validationError,
+                journal = null,
+            )
+            _toastEvents.tryEmit(validationError)
+            return
+        }
+        _pairMigrationState.value = PairMigrationUiState(
+            isRunning = true,
+            stage = null,
+            message = "Перенос начат…",
+            journal = null,
+        )
+        viewModelScope.launch {
+            runCatching { repository.migrateCoupleSpace(sourceId, targetId) }
+                .onSuccess { result ->
+                    _pairMigrationState.value = PairMigrationUiState(
+                        isRunning = false,
+                        stage = result.stage,
+                        message = result.message,
+                        journal = result.journal,
+                    )
+                    _toastEvents.tryEmit(result.message)
+                }
+                .onFailure { error ->
+                    if (error is CancellationException) throw error
+                    _pairMigrationState.value = PairMigrationUiState(
+                        isRunning = false,
+                        stage = null,
+                        message = error.localizedMessage ?: "Не удалось выполнить перенос",
+                        journal = null,
+                    )
+                }
+        }
+    }
+
+    fun resetTransferOldDataState() {
+        if (_transferOldDataState.value.isRunning) return
+        _transferOldDataState.value = TransferOldDataUiState()
+    }
+
+    fun startTransferOldData(
+        sourceCoupleId: String,
+        targetCoupleId: String,
+        role: Partner,
+        folderPath: String,
+        confirmed: Boolean,
+    ) {
+        if (!confirmed) {
+            _transferOldDataState.value = TransferOldDataUiState(
+                status = TransferOldDataStatus.ERROR,
+                message = "Перенос не запущен: подтвердите действие отдельной кнопкой.",
+            )
+            return
+        }
+        if (_transferOldDataState.value.isRunning || transferOldDataJob?.isActive == true) return
+        if (_transferOldDataState.value.isCompleted) return
+        if (_pairMigrationState.value?.isRunning == true) return
+        val sourceId = sourceCoupleId.trim()
+        val targetId = targetCoupleId.trim().uppercase()
+        val validationError = when {
+            !targetId.matches(COUPLE_CODE_REGEX) ->
+                "Введите код приглашения новой пары из 6–16 латинских букв и цифр."
+            targetId.equals(sourceId, ignoreCase = true) ->
+                "Новая пара должна отличаться от текущей."
+            else -> null
+        }
+        if (validationError != null) {
+            _transferOldDataState.value = TransferOldDataUiState(
+                status = TransferOldDataStatus.ERROR,
+                message = validationError,
+            )
+            return
+        }
+        _transferOldDataState.value = TransferOldDataUiState(
+            status = TransferOldDataStatus.MIGRATING,
+            message = "Переносим данные…",
+        )
+        transferOldDataJob = viewModelScope.launch {
+            val migration = try {
+                repository.migrateCoupleSpace(sourceId, targetId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            if (migration == null || !migration.isCompletedMigrationResult()) {
+                _transferOldDataState.value = TransferOldDataUiState(
+                    status = TransferOldDataStatus.ERROR,
+                    message = friendlyMigrationError(migration?.message, migration?.journal?.status),
+                )
+                return@launch
+            }
+            _transferOldDataState.value = TransferOldDataUiState(
+                status = TransferOldDataStatus.CONNECTING,
+                message = "Данные перенесены. Подключаемся к новой паре…",
+            )
+            val joinResult = try {
+                repository.joinCoupleSpace(targetId, role, folderPath)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+            if (joinResult.isSuccess) {
+                _transferOldDataState.value = TransferOldDataUiState(
+                    status = TransferOldDataStatus.COMPLETED,
+                    message = "Данные перенесены. Вы подключились к новой паре. Исходная пара сохранена.",
+                )
             } else {
-                setupState.value = SetupBusyState(
-                    isBusy = false,
-                    errorMessage = result.exceptionOrNull()?.localizedMessage ?: "Не удалось создать пространство",
+                _transferOldDataState.value = TransferOldDataUiState(
+                    status = TransferOldDataStatus.ERROR,
+                    message = "Не удалось подключиться к новой паре. Данные перенесены, исходная пара и её данные сохранены. Проверьте доступ к общей папке и повторите попытку.",
                 )
             }
         }
     }
 
-    fun joinCoupleSpace(code: String, role: Partner, folderPath: String) {
+    private fun com.example.data.migration.PairMigrationResult.isCompletedMigrationResult(): Boolean =
+        success &&
+            stage == "COMMITTED" &&
+            journal?.status == "COMPLETED"
+
+    private fun friendlyMigrationError(rawMessage: String?, journalStatus: String?): String = when {
+        rawMessage.orEmpty().contains("фото", ignoreCase = true) ||
+            journalStatus == "BLOCKED" ->
+            "Не удалось завершить перенос: не все фотографии текущей пары доступны на устройстве. Исходная пара сохранена — восстановите файлы и повторите попытку."
+        rawMessage.orEmpty().contains("изменились", ignoreCase = true) ->
+            "Данные изменились после начала переноса. Повторный перенос остановлен, исходная пара сохранена."
+        rawMessage.orEmpty().contains("Не удалось найти", ignoreCase = true) ||
+            rawMessage.orEmpty().contains("Не удалось загрузить", ignoreCase = true) ||
+            rawMessage.orEmpty().contains("приглашение", ignoreCase = true) ||
+            rawMessage.orEmpty().contains("доступ", ignoreCase = true) ->
+            "Не удалось открыть новую пару. Проверьте код приглашения и убедитесь, что доступ к общей папке уже открыт. Исходная пара сохранена."
+        rawMessage.orEmpty().contains("исходн", ignoreCase = true) ->
+            "Не удалось найти данные текущей пары для переноса. Исходная пара сохранена."
+        else ->
+            "Не удалось перенести старые данные. Исходная пара и её данные сохранены — попробуйте ещё раз."
+    }
+
+    // --- Onboarding ---
+
+    fun startOnboardingPairDiscovery() {
+        if (onboardingDiscoveryStarted || onboardingDiscoveryJob?.isActive == true) return
+        onboardingDiscoveryStarted = true
+        runOnboardingPairDiscovery()
+    }
+
+    fun retryOnboardingPairDiscovery() {
+        if (onboardingDiscoveryJob?.isActive == true) return
+        if (_onboardingPairDiscoveryState.value.isSearching) return
+        onboardingDiscoveryStarted = true
+        runOnboardingPairDiscovery()
+    }
+
+    private fun runOnboardingPairDiscovery() {
+        _onboardingPairDiscoveryState.value = OnboardingPairDiscoveryUiState(isSearching = true)
+        onboardingDiscoveryJob = viewModelScope.launch {
+            try {
+                repository.discoverAccessibleCoupleSpacesDetailed()
+                    .onSuccess { outcome ->
+                        _onboardingPairDiscoveryState.value = OnboardingPairDiscoveryUiState(
+                            isSearching = false,
+                            hasSearched = true,
+                            availablePairs = outcome.spaces,
+                            issues = outcome.issues,
+                            warningMessage = if (outcome.issues.isNotEmpty()) {
+                                val reason = friendlyDiscoveryError(
+                                    primaryDiscoveryIssue(outcome.issues)?.httpCode,
+                                )
+                                "Поиск выполнен не полностью: $reason " +
+                                    "Найденные пары показаны ниже — подключайтесь только к своей."
+                            } else {
+                                null
+                            },
+                            isPromptDismissed = false,
+                        )
+                    }
+                    .onFailure { error ->
+                        if (error is CancellationException) throw error
+                        val discoveryError = error as? CoupleDiscoveryException
+                        Log.w(
+                            TAG,
+                            "Onboarding pair discovery failed (HTTP ${discoveryError?.httpCode ?: "?"}, " +
+                                "code ${discoveryError?.errorCode ?: "?"}): " +
+                                (discoveryError?.diagnostic ?: error.message.orEmpty()),
+                        )
+                        _onboardingPairDiscoveryState.value = OnboardingPairDiscoveryUiState(
+                            isSearching = false,
+                            hasSearched = true,
+                            availablePairs = emptyList(),
+                            errorMessage = discoveryError?.message ?: friendlyNetworkError(error),
+                            errorHttpCode = discoveryError?.httpCode,
+                            errorDiagnostic = discoveryError?.diagnostic ?: error.message,
+                            issues = discoveryError?.issues.orEmpty(),
+                            isPromptDismissed = false,
+                        )
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _onboardingPairDiscoveryState.value = OnboardingPairDiscoveryUiState(
+                    isSearching = false,
+                    hasSearched = true,
+                    availablePairs = emptyList(),
+                    errorMessage = friendlyNetworkError(e),
+                    errorDiagnostic = e.message,
+                    isPromptDismissed = false,
+                )
+            }
+        }
+    }
+
+    fun dismissOnboardingPairPrompt() {
+        if (setupState.value.isBusy) return
+        setupState.value = SetupBusyState()
+        _onboardingPairDiscoveryState.update { it.copy(isPromptDismissed = true) }
+    }
+
+    fun createCoupleSpace(role: Partner, folderPath: String) {
+        if (_onboardingPairDiscoveryState.value.availablePairs.isNotEmpty()) {
+            val message = "Найдена существующая пара. Подключитесь к ней или подтвердите создание новой пары."
+            setupState.value = SetupBusyState(isBusy = false, errorMessage = message)
+            if (currentReady != null) _toastEvents.tryEmit(message)
+            return
+        }
+        launchCreateCoupleSpace(role, folderPath)
+    }
+
+    fun confirmCreateCoupleSpace(role: Partner, folderPath: String) {
+        _onboardingPairDiscoveryState.update { it.copy(isPromptDismissed = true) }
+        launchCreateCoupleSpace(role, folderPath)
+    }
+
+    private fun launchCreateCoupleSpace(role: Partner, folderPath: String) {
         viewModelScope.launch {
             setupState.value = SetupBusyState(isBusy = true, errorMessage = null)
-            val result = repository.joinCoupleSpace(code, role, folderPath)
+            val result = repository.createCoupleSpace(role, folderPath)
             if (result.isSuccess) {
                 setupState.value = SetupBusyState()
-                _toastEvents.tryEmit("Вы успешно подключились к паре!")
+                _onboardingPairDiscoveryState.value = OnboardingPairDiscoveryUiState()
+                _toastEvents.tryEmit("Пара создана! Отправьте партнёру код приглашения и откройте доступ к общей папке.")
             } else {
-                setupState.value = SetupBusyState(
-                    isBusy = false,
-                    errorMessage = result.exceptionOrNull()?.localizedMessage
-                        ?: "Не удалось подключиться. Проверьте код и общую папку на Яндекс Диске.",
+                val message = result.exceptionOrNull()?.localizedMessage ?: "Не удалось создать пару"
+                setupState.value = SetupBusyState(isBusy = false, errorMessage = message)
+                if (currentReady != null) _toastEvents.tryEmit(message)
+            }
+        }
+    }
+
+    fun clearJoinPairResult() {
+        if (_joinPairState.value.isJoining) return
+        _joinPairState.value = JoinPairUiState()
+    }
+
+    fun joinCoupleSpace(code: String, role: Partner, folderPath: String) {
+        if (_joinPairState.value.isJoining || setupState.value.isBusy) return
+        _joinPairState.value = JoinPairUiState(
+            isJoining = true,
+            message = "Присоединяемся к паре…",
+        )
+        viewModelScope.launch {
+            setupState.value = SetupBusyState(isBusy = true, errorMessage = null)
+            try {
+                repository.joinCoupleSpace(code, role, folderPath)
+                    .onSuccess { resolvedId ->
+                        setupState.value = SetupBusyState()
+                        _onboardingPairDiscoveryState.value = OnboardingPairDiscoveryUiState()
+                        _pairConnectionState.value = PairConnectionUiState()
+                        _joinPairState.value = JoinPairUiState(
+                            isJoining = false,
+                            isSuccess = true,
+                            message = "Вы присоединились к паре.",
+                            coupleId = resolvedId,
+                        )
+                        _toastEvents.tryEmit("Вы успешно подключились к паре!")
+                    }
+                    .onFailure { error ->
+                        if (error is CancellationException) throw error
+                        val message = error.localizedMessage
+                            ?: "Не удалось подключиться к паре. Проверьте код приглашения и доступ к общей папке."
+                        setupState.value = SetupBusyState(isBusy = false, errorMessage = message)
+                        _joinPairState.value = JoinPairUiState(
+                            isJoining = false,
+                            isSuccess = false,
+                            message = message,
+                        )
+                        if (currentReady != null) _toastEvents.tryEmit(message)
+                    }
+            } catch (e: CancellationException) {
+                _joinPairState.value = JoinPairUiState(
+                    isJoining = false,
+                    isSuccess = false,
+                    message = "Присоединение к паре отменено.",
                 )
+                throw e
+            } catch (e: Exception) {
+                val message = e.localizedMessage ?: "Не удалось подключиться к паре. Попробуйте ещё раз."
+                setupState.value = SetupBusyState(isBusy = false, errorMessage = message)
+                _joinPairState.value = JoinPairUiState(
+                    isJoining = false,
+                    isSuccess = false,
+                    message = message,
+                )
+                if (currentReady != null) _toastEvents.tryEmit(message)
+            } finally {
+                if (_joinPairState.value.isJoining) {
+                    _joinPairState.value = _joinPairState.value.copy(isJoining = false)
+                }
+                if (setupState.value.isBusy) setupState.value = SetupBusyState()
+            }
+        }
+    }
+
+    fun checkPairConnection() {
+        if (pairConnectionCheckJob?.isActive == true || _pairConnectionState.value.isChecking) return
+        val ready = currentReady ?: return
+        val coupleId = ready.coupleId
+        val partner = ready.activePartner
+        _pairConnectionState.update { it.copy(isChecking = true) }
+        pairConnectionCheckJob = viewModelScope.launch {
+            try {
+                val result = repository.checkPairConnection(coupleId)
+                if (currentReady?.coupleId != coupleId) return@launch
+                val distinctMembers = result.cloudMemberUids
+                    .asSequence()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .toList()
+                val currentPresent = currentUserId in distinctMembers
+                val otherPresent = distinctMembers.any { it != currentUserId }
+                val (lyovaPresent, ulyashaPresent) = if (distinctMembers.isEmpty()) {
+                    null to null
+                } else {
+                    computePartnerPresence(distinctMembers, currentUserId, partner)
+                }
+                val baseStatus = when (result.failure) {
+                    PairConnectionFailure.NO_FOLDER_ACCESS -> PairConnectionStatus.NO_FOLDER_ACCESS
+                    PairConnectionFailure.CHECK_FAILED -> PairConnectionStatus.CHECK_FAILED
+                    PairConnectionFailure.NONE -> when {
+                        !currentPresent -> PairConnectionStatus.CHECK_FAILED
+                        otherPresent -> PairConnectionStatus.CONNECTED
+                        else -> PairConnectionStatus.WAITING_FOR_PARTNER
+                    }
+                }
+                val previousSuccessAt = _pairConnectionState.value.lastSuccessfulCheckAt
+                val errorMessage = when {
+                    result.failure == PairConnectionFailure.NONE &&
+                        baseStatus == PairConnectionStatus.CHECK_FAILED ->
+                        "В облачных данных пары не найден текущий аккаунт. Проверьте, что вы вошли в правильный Яндекс-аккаунт."
+                    else -> result.errorMessage
+                }
+                _pairConnectionState.value = PairConnectionUiState(
+                    isChecking = false,
+                    status = baseStatus,
+                    folderPath = result.folderPath,
+                    folderAvailable = result.folderAvailable,
+                    coupleJsonReadable = result.coupleJsonReadable,
+                    coupleJsonValid = result.coupleJsonValid,
+                    cloudMemberUids = result.cloudMemberUids,
+                    lyovaPresent = lyovaPresent,
+                    ulyashaPresent = ulyashaPresent,
+                    lastSuccessfulCheckAt = if (result.failure == PairConnectionFailure.NONE) {
+                        result.checkedAt
+                    } else {
+                        previousSuccessAt
+                    },
+                    checkedAt = result.checkedAt,
+                    errorMessage = errorMessage,
+                    httpCode = result.httpCode,
+                    diagnostic = result.diagnostic,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val checkedAt = System.currentTimeMillis()
+                _pairConnectionState.update { previous ->
+                    previous.copy(
+                        isChecking = false,
+                        status = PairConnectionStatus.CHECK_FAILED,
+                        checkedAt = checkedAt,
+                        errorMessage = "Не удалось проверить подключение: ${e.localizedMessage ?: "неизвестная ошибка"}",
+                        diagnostic = e.message,
+                    )
+                }
+            } finally {
+                if (_pairConnectionState.value.isChecking) {
+                    _pairConnectionState.update { it.copy(isChecking = false) }
+                }
             }
         }
     }
@@ -899,5 +1315,6 @@ class CoupleViewModel(
         const val TAG = "CoupleVM"
         const val STOP_TIMEOUT_MILLIS = 5_000L
         private const val SYNC_DEBOUNCE_MILLIS = 650L
+        val COUPLE_CODE_REGEX = Regex("^[A-Z0-9]{6,16}$")
     }
 }

@@ -10,6 +10,29 @@ data class UserProfileDoc(
     val updatedAt: Long = 0L,
 )
 
+data class DiscoveredCoupleSpace(
+    val code: String,
+    val folderPath: String,
+    val ownerUid: String? = null,
+    val memberUids: List<String> = emptyList(),
+    val isOwnedByCurrentUser: Boolean = false,
+)
+
+data class DiscoveryIssue(
+    val path: String? = null,
+    val httpCode: Int? = null,
+    val errorCode: String? = null,
+    val diagnostic: String,
+)
+
+data class CoupleDiscoveryOutcome(
+    val spaces: List<DiscoveredCoupleSpace> = emptyList(),
+    val issues: List<DiscoveryIssue> = emptyList(),
+) {
+    val isComplete: Boolean
+        get() = issues.isEmpty()
+}
+
 data class CoupleSpaceDoc(
     val id: String = "",
     val ownerUid: String = "",
@@ -141,6 +164,25 @@ data class GameDoc(
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
     val deletedAt: Long? = null,
+)
+
+enum class PairConnectionFailure {
+    NONE,
+    NO_FOLDER_ACCESS,
+    CHECK_FAILED,
+}
+
+data class PairConnectionCheckResult(
+    val folderPath: String = "",
+    val folderAvailable: Boolean? = null,
+    val coupleJsonReadable: Boolean? = null,
+    val coupleJsonValid: Boolean? = null,
+    val cloudMemberUids: List<String> = emptyList(),
+    val failure: PairConnectionFailure = PairConnectionFailure.NONE,
+    val httpCode: Int? = null,
+    val errorMessage: String? = null,
+    val diagnostic: String? = null,
+    val checkedAt: Long = 0L,
 )
 
 data class SyncStatus(

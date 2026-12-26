@@ -183,7 +183,7 @@ fun AuthScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Личное пространство для записок, настроения, идей свиданий и фото — работает офлайн и синхронизируется через Яндекс Диск.",
+                            text = "Записки, настроение, идеи свиданий и фото — всегда под рукой, даже офлайн.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -206,7 +206,7 @@ fun AuthScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Яндекс ID + общая папка Яндекс Диска",
+                                    text = "Вход через Яндекс ID",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )

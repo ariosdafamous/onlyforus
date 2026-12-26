@@ -11,6 +11,7 @@ import com.example.data.MemoryDoc
 import com.example.data.SpecialDateDoc
 import com.example.data.UserProfileDoc
 import com.example.data.WishlistItemDoc
+import com.example.data.migration.PairMigrationState
 
 private fun encodeList(values: List<String>): String =
     values.filter { it.isNotBlank() }.distinct().joinToString(",")
@@ -73,6 +74,13 @@ data class CoupleSpaceEntity(
     val revision: Long,
     val createdAt: Long,
     val updatedAt: Long,
+    // Local-only marker of the pair-space migration. Never serialized into the cloud snapshot:
+    // each device has to prove its own merge independently.
+    @ColumnInfo(defaultValue = "NULL") val pairMigrationSourceId: String? = null,
+    @ColumnInfo(defaultValue = "NULL") val pairMigrationSourceChecksum: String? = null,
+    @ColumnInfo(defaultValue = "0") val pairMigrationCompletedAt: Long = 0L,
+    @ColumnInfo(defaultValue = "'NEW'") val pairMigrationState: String = PairMigrationState.NEW,
+    @ColumnInfo(defaultValue = "NULL") val pairMigrationTargetInstanceId: String? = null,
 ) {
     fun toDoc(): CoupleSpaceDoc = CoupleSpaceDoc(
         id = id,
@@ -490,4 +498,27 @@ data class PendingSyncOpEntity(
 data class ProcessedEventEntity(
     @PrimaryKey val eventId: String,
     val processedAt: Long,
+)
+
+@Entity(tableName = "pair_migration_journal")
+data class PairMigrationJournalEntity(
+    @PrimaryKey val migrationId: String,
+    val sourceCoupleId: String,
+    val targetCoupleId: String,
+    val stage: String,
+    val status: String,
+    val sourceChecksum: String,
+    val notesMerged: Int,
+    val ideasMerged: Int,
+    val datesMerged: Int,
+    val memoriesMerged: Int,
+    val wishlistMerged: Int,
+    val gamesMerged: Int,
+    val conflicts: Int,
+    val remappedIds: Int,
+    val outboxRewired: Int,
+    val mediaPending: Int,
+    val lastError: String?,
+    val createdAt: Long,
+    val updatedAt: Long,
 )
